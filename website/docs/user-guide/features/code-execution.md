@@ -29,6 +29,8 @@ print(summary)
 
 **Available tools inside scripts:** `web_search`, `web_extract`, `read_file`, `write_file`, `search_files`, `patch`, `terminal` (foreground only).
 
+Script `read_file` calls return file content even when the same region was already read in the conversation or an earlier cell. Conversational dedup stubs are not useful to Python code. Normal safety checks, redaction, pagination and the per-execution tool-call budget still apply; check for an `error` before accessing `content`. Other tools (including Kanban attachment tools) are not importable from `hermes_tools`.
+
 ## When the Agent Uses This
 
 The agent uses `execute_code` when there are:

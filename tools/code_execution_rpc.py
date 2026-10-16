@@ -26,8 +26,16 @@ _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete",
 
 
 def _default_dispatch(task_id):
+    from contextlib import nullcontext
     from model_tools import handle_function_call
-    return lambda tool_name, tool_args: handle_function_call(tool_name, tool_args, task_id=task_id)
+    from tools.file_tools_read_tracking import programmatic_file_read
+
+    def dispatch(tool_name, tool_args):
+        read_scope = programmatic_file_read() if tool_name == "read_file" else nullcontext()
+        with read_scope:
+            return handle_function_call(tool_name, tool_args, task_id=task_id)
+
+    return dispatch
 
 
 def _private_dirs_cmd(root: str, *subdirs: str) -> str:
