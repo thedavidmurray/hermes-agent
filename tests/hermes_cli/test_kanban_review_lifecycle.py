@@ -645,6 +645,14 @@ def test_review_dispatch_preserves_task_skills_and_adds_reviewer_skill(
         "load_config",
         lambda *args, **kwargs: {"kanban": {"review_dispatch": True}},
     )
+    # Pinned skills are validated against the assigned profile, even with a
+    # test spawn hook. Give this synthetic reviewer a real, resolvable catalog.
+    profile_home = kanban_home / "profiles" / "reviewer"
+    for name in ("domain-specific-review", "sdlc-review"):
+        md = profile_home / "skills" / name / "SKILL.md"
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text(f"---\nname: {name}\ndescription: fixture\n---\nReview.\n")
+    (profile_home / "config.yaml").write_text("{}\n")
     captured: list[list[str]] = []
 
     def spawn(task, workspace):
