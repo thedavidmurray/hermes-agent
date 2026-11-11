@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="8" time="13.514" timestamp="2026-11-11T17:55:42.219056+00:00" hostname="Mac"><testcase classname="tests.agent.test_primary_deadline_cancellation_limits" name="test_presocket_dns_is_not_cancelled_by_timeout_or_abort[interrupt-nonstream]" time="2.667"><system-out>--------------------------------- Captured Log ---------------------------------
+WARNING  run_agent:client_lifecycle.py:434 OpenAI client aborted (interrupt, shared=False, tcp_force_closed=0, deferred_close=stranger_thread) offline synthetic fixture — no sockets found; in-flight request may keep running until the provider finishes
+--------------------------------- Captured Out ---------------------------------
+{"abort_reason": "interrupt", "case": "dns-nonstream", "fallback_started": false, "observed_after_abort_seconds": 2.024, "owner_alive_at_cutoff": true, "sdk_timeout_seconds": 0.1, "shutdown_sockets": 0, "wire_before_release": 0}
+{"case": "dns-release", "owner_closed_client": true, "owner_joined": true, "stream": false, "wire_after_release": 1}
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.agent.test_primary_deadline_cancellation_limits" name="test_presocket_dns_is_not_cancelled_by_timeout_or_abort[interrupt-sse-open]" time="2.197"><system-out>--------------------------------- Captured Log ---------------------------------
+WARNING  run_agent:client_lifecycle.py:434 OpenAI client aborted (interrupt, shared=False, tcp_force_closed=0, deferred_close=stranger_thread) offline synthetic fixture — no sockets found; in-flight request may keep running until the provider finishes
+--------------------------------- Captured Out ---------------------------------
+{"abort_reason": "interrupt", "case": "dns-sse-open", "fallback_started": false, "observed_after_abort_seconds": 2.127, "owner_alive_at_cutoff": true, "sdk_timeout_seconds": 0.1, "shutdown_sockets": 0, "wire_before_release": 0}
+{"case": "dns-release", "owner_closed_client": true, "owner_joined": true, "stream": true, "wire_after_release": 1}
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.agent.test_primary_deadline_cancellation_limits" name="test_presocket_dns_is_not_cancelled_by_timeout_or_abort[stale_call_kill-nonstream]" time="2.160"><system-out>--------------------------------- Captured Log ---------------------------------
+WARNING  run_agent:client_lifecycle.py:434 OpenAI client aborted (stale_call_kill, shared=False, tcp_force_closed=0, deferred_close=stranger_thread) offline synthetic fixture — no sockets found; in-flight request may keep running until the provider finishes
+--------------------------------- Captured Out ---------------------------------
+{"abort_reason": "stale_call_kill", "case": "dns-nonstream", "fallback_started": false, "observed_after_abort_seconds": 2.083, "owner_alive_at_cutoff": true, "sdk_timeout_seconds": 0.1, "shutdown_sockets": 0, "wire_before_release": 0}
+{"case": "dns-release", "owner_closed_client": true, "owner_joined": true, "stream": false, "wire_after_release": 1}
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.agent.test_primary_deadline_cancellation_limits" name="test_presocket_dns_is_not_cancelled_by_timeout_or_abort[stale_call_kill-sse-open]" time="2.170"><system-out>--------------------------------- Captured Log ---------------------------------
+WARNING  run_agent:client_lifecycle.py:434 OpenAI client aborted (stale_call_kill, shared=False, tcp_force_closed=0, deferred_close=stranger_thread) offline synthetic fixture — no sockets found; in-flight request may keep running until the provider finishes
+--------------------------------- Captured Out ---------------------------------
+{"abort_reason": "stale_call_kill", "case": "dns-sse-open", "fallback_started": false, "observed_after_abort_seconds": 2.103, "owner_alive_at_cutoff": true, "sdk_timeout_seconds": 0.1, "shutdown_sockets": 0, "wire_before_release": 0}
+{"case": "dns-release", "owner_closed_client": true, "owner_joined": true, "stream": true, "wire_after_release": 1}
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.agent.test_primary_deadline_cancellation_limits" name="test_actual_inline_entrypoint_watchdog_cannot_bound_dns" time="2.465"><system-out>--------------------------------- Captured Log ---------------------------------
+WARNING  run_agent:client_lifecycle.py:434 OpenAI client aborted (stale_call_kill, shared=False, tcp_force_closed=0, deferred_close=stranger_thread) offline synthetic fixture — no sockets found; in-flight request may keep running until the provider finishes
+--------------------------------- Captured Out ---------------------------------
+{"case": "actual-direct-api-call", "fallback_started": false, "owner_alive_after_2s": true, "sdk_timeout_seconds": 0.1, "shutdown_sockets": 0, "stale_watchdog_fired": true, "wire_before_release": 0}
+{"case": "actual-direct-api-call-release", "heartbeat_stopped": true, "late_primary_accepted": true, "owner_joined": true, "wire_after_release": 1}
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.agent.test_primary_deadline_cancellation_limits" name="test_established_socket_abort_reaps_owner_before_any_fallback[headers]" time="0.075"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+{"case": "headers", "error": "APIConnectionError", "fallback_started": false, "owner_joined": true, "partial_text": null, "peer_closed": true, "shutdown_sockets": 1, "wire_count": 1}
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.agent.test_primary_deadline_cancellation_limits" name="test_established_socket_abort_reaps_owner_before_any_fallback[sse]" time="0.080"><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+{"case": "sse", "error": null, "fallback_started": false, "owner_joined": true, "partial_text": "a", "peer_closed": true, "shutdown_sockets": 1, "wire_count": 1}
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.agent.test_primary_deadline_cancellation_limits" name="test_existing_stream_abandon_signal_does_not_prove_worker_termination" time="0.024"><system-out>--------------------------------- Captured Log ---------------------------------
+ERROR    agent.chat_completion_stream_monitor:chat_completion_stream_monitor.py:103 Streaming worker did not unwind after 3 stale kills of attempt 1 (3s); abandoning the request. model=offline
+--------------------------------- Captured Out ---------------------------------
+{"case": "existing-monitor-abandon", "done_signalled": true, "fallback_started": false, "owner_alive": true}
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>

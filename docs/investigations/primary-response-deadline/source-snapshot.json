@@ -1,0 +1,43 @@
+{
+  "base": "2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19",
+  "python": "3.11.13 (main, Jul 11 2025, 22:26:10) [Clang 20.1.4 ]\nhttpx 0.28.1 openai 2.24.0",
+  "runtime_sources": [
+    {
+      "path": "run_agent.py",
+      "isolated_sha256": "8f8df32b0a027516c11ec58221d266048d0b76157599aa3934b4348add52a643",
+      "installed_sha256": "8f8df32b0a027516c11ec58221d266048d0b76157599aa3934b4348add52a643",
+      "equal": true
+    },
+    {
+      "path": "agent/chat_completion_helpers.py",
+      "isolated_sha256": "b954b01b24aed1cbc603c5db2603c3bde95d787b6523ddec4768c0ddefbf4215",
+      "installed_sha256": "b954b01b24aed1cbc603c5db2603c3bde95d787b6523ddec4768c0ddefbf4215",
+      "equal": true
+    },
+    {
+      "path": "agent/client_lifecycle.py",
+      "isolated_sha256": "e401d42b69c843d48fc43814c4ab1b6c704c0b2bf317abc9972118634c9cb8c6",
+      "installed_sha256": "e401d42b69c843d48fc43814c4ab1b6c704c0b2bf317abc9972118634c9cb8c6",
+      "equal": true
+    },
+    {
+      "path": "agent/agent_runtime_helpers.py",
+      "isolated_sha256": "aca715104c7dd3dbf5fa5d9679afa29b597cf907215db80802ca31ff92bb023e",
+      "installed_sha256": "aca715104c7dd3dbf5fa5d9679afa29b597cf907215db80802ca31ff92bb023e",
+      "equal": true
+    },
+    {
+      "path": "agent/conversation_loop.py",
+      "isolated_sha256": "bc1a44a42e254c9500cee099aa0d81590534aecb0ae6986f0f5bce6f24849d49",
+      "installed_sha256": "bc1a44a42e254c9500cee099aa0d81590534aecb0ae6986f0f5bce6f24849d49",
+      "equal": true
+    },
+    {
+      "path": "agent/chat_completion_stream_monitor.py",
+      "isolated_sha256": "1c74313db79042c0831a94b2a008074d0cd5f2b30ec51dd252fe905582c74112",
+      "installed_sha256": "1c74313db79042c0831a94b2a008074d0cd5f2b30ec51dd252fe905582c74112",
+      "equal": true
+    }
+  ],
+  "installed_git_status": " M hermes_cli/kanban_db.py\n M hermes_cli/kanban_db_dispatch.py\n M hermes_cli/kanban_db_workspace.py\n M hermes_cli/kanban_ops.py\n M plugins/platforms/buzz/adapter.py\n M tests/gateway/test_buzz_websocket.py\nA  tests/plugins/platforms/buzz/test_websocket_idle_liveness.py\n?? tests/hermes_cli/test_kanban_scratch_lifetime.py\n"
+}
