@@ -1,0 +1,51 @@
+{
+  "apply_replay_idempotent": true,
+  "freeze_point": "run-insert:worker:1794424845",
+  "fresh_critic": "synthetic declared identity; not an external model review",
+  "kind": "OFFLINE_SYNTHETIC_FIXTURE_NOT_LIVE_INCIDENCE",
+  "metrics": {
+    "applications": 1,
+    "coverage_loss_rejections": 0,
+    "enrolled_cards": 1,
+    "frozen_cards": 1,
+    "mean_review_latency_seconds": 0.0014557838439941406,
+    "proposal_cards": 1,
+    "proposal_frequency_per_frozen_card": 1.0,
+    "proposals": 1,
+    "verdict_distribution": [
+      {
+        "count": 1,
+        "necessary": 1,
+        "non_weakening": 1,
+        "small": 1
+      }
+    ],
+    "verdicts": 1
+  },
+  "original_hash": "aa64b6373accc4acfbed1e73d8302f3b27f89525efbe6f205edec4310e00af0e",
+  "original_preserved": true,
+  "owner_reset_prior_checks": "waived_not_passed",
+  "packet": {
+    "counterexample": {
+      "expected": "portable check",
+      "input": "fixture",
+      "observed": "old tool unavailable"
+    },
+    "minimal_diff": "--- contract\n+++ proposed\n@@ -3,2 +3,2 @@\n ## verification\n-run exact check\n+run equivalent check\n",
+    "original_contract": {
+      "acceptance": "all cases pass",
+      "verification": "run exact check"
+    }
+  },
+  "packet_fields": [
+    "counterexample",
+    "minimal_diff",
+    "original_contract"
+  ],
+  "revision_kinds": [
+    "freeze",
+    "amendment",
+    "owner_reset"
+  ],
+  "source_module": "/Users/djm/.herdr/worktrees/hermes-agent/t_adbc7dcc/hermes_cli/kanban_contracts.py"
+}

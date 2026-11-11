@@ -76,6 +76,11 @@ def _sqlite_connect(path: Path) -> sqlite3.Connection:
         # Explicit PRAGMA (besides connect(timeout=)) so it is observable and
         # survives wrapper changes; PRAGMA assignments can't bind parameters.
         conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+        # Inert unless an administrator explicitly installs/enrolls the pilot.
+        # Persistent opt-in triggers also fail closed for older/raw writers.
+        from hermes_cli.kanban_contracts import register as register_contracts
+
+        register_contracts(conn)
     except BaseException:
         # A half-open connection would leak its fd AND leave a stale entry in the
         # connect_tracked registry (cleared only on close), permanently blocking

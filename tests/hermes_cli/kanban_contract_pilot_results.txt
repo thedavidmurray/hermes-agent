@@ -1,0 +1,38 @@
+COMMAND: env -u HERMES_HOME -u HERMES_PROFILE -u HERMES_DELEGATED_CHILD_CONTEXT HERMES_PYTHON=/Users/djm/.hermes/hermes-agent/venv/bin/python scripts/run_tests.sh --jobs 1 tests/hermes_cli/test_kanban_contracts.py tests/hermes_cli/test_kanban_db_init.py tests/hermes_cli/test_kanban_write_txn_busy_retry.py tests/hermes_cli/test_kanban_db.py tests/hermes_cli/test_kanban_specify_db.py tests/hermes_cli/test_kanban_specify.py tests/hermes_cli/test_kanban_core_functionality.py tests/hermes_cli/test_kanban_cli.py -q -k "not infrastructure_spawn_refusal_never_charges_the_card" -p no:cacheprovider --basetemp=/Users/djm/.hermes/profiles/kilo/cache/scratch/t_adbc7dcc-final
+
+▶ faked HOME: using the account's tool store /Users/djm/.hermes/tools
+▶ not activated — using HERMES_PYTHON: /Users/djm/.hermes/hermes-agent/venv/bin/python
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+▶ pre-compiling bytecode cache
+▶ launching test runner
+Discovered 8 test files (~125 tests) under ['tests/hermes_cli/test_kanban_contracts.py', 'tests/hermes_cli/test_kanban_db_init.py', 'tests/hermes_cli/test_kanban_write_txn_busy_retry.py', 'tests/hermes_cli/test_kanban_db.py', 'tests/hermes_cli/test_kanban_specify_db.py', 'tests/hermes_cli/test_kanban_specify.py', 'tests/hermes_cli/test_kanban_core_functionality.py', 'tests/hermes_cli/test_kanban_cli.py']; running with -j 1
+[ 25.6% |    32/~125 | ✓65 | ✗ 0] ✓ tests/hermes_cli/test_kanban_contracts.py (65✓, 45.8s)
+[ 64.0% |    80/~125 | ✓118 | ✗  0] ✓ tests/hermes_cli/test_kanban_db.py (53✓ 1s, 26.6s)
+[ 81.6% |   102/~125 | ✓140 | ✗  0] ✓ tests/hermes_cli/test_kanban_core_functionality.py (22✓ 2s, 11.6s)
+[ 89.6% |   112/~125 | ✓150 | ✗  0] ✓ tests/hermes_cli/test_kanban_cli.py (10✓, 12.1s)
+[ 92.0% |   115/~125 | ✓153 | ✗  0] ✓ tests/hermes_cli/test_kanban_write_txn_busy_retry.py (3✓, 3.9s)
+[ 93.6% |   117/~125 | ✓155 | ✗  0] ✓ tests/hermes_cli/test_kanban_specify.py (2✓, 2.2s)
+[ 96.0% |   120/~125 | ✓158 | ✗  0] ✓ tests/hermes_cli/test_kanban_specify_db.py (3✓, 2.2s)
+[100.0% |   125/~125 | ✓163 | ✗  0] ✓ tests/hermes_cli/test_kanban_db_init.py (5✓, 2.9s)
+
+=== Summary: 8 files, 163 tests passed, 0 failed, 3 skipped (100% complete) in 107.5s (1 workers) ===
+
+  note: platforms('linux') tests (in 1 file) were SKIPPED on this host (darwin); they run on the main Linux CI lane.
+  note: platforms('windows') tests (in 1 file) were SKIPPED on this host (darwin); they run on the Windows Python-tests lane.
+  Durations cached to test_durations.json (8 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   8
+  Total subprocess CPU-wall: 107.4s  (runner wall: 107.5s, parallelism: 1x)
+  P50: 11.60s  P90: 45.84s  P95: 45.84s  P99: 45.84s  Max: 45.84s
+  <1s: 0 files (0%)  <2s: 0 files (0%)
+  Top 10 slowest:
+     45.84s  tests/hermes_cli/test_kanban_contracts.py
+     26.64s  tests/hermes_cli/test_kanban_db.py
+     12.12s  tests/hermes_cli/test_kanban_cli.py
+     11.60s  tests/hermes_cli/test_kanban_core_functionality.py
+      3.89s  tests/hermes_cli/test_kanban_write_txn_busy_retry.py
+      2.85s  tests/hermes_cli/test_kanban_db_init.py
+      2.25s  tests/hermes_cli/test_kanban_specify.py
+      2.22s  tests/hermes_cli/test_kanban_specify_db.py
