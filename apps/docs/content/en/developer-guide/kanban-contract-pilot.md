@@ -69,8 +69,12 @@ at its database sink and is exercised directly in the synthetic tests.
   integrity.
 - Audit tables reject UPDATE, DELETE and REPLACE, including REPLACE through an
   alternate UNIQUE key (which bypasses DELETE triggers with SQLite defaults).
-  Enrolled tasks cannot be deleted, renamed or replaced. Audit retention is part
-  of this pilot's operational scope, not a global task-retention change.
+  Enrolled tasks cannot be deleted, renamed or replaced. The ID guard checks
+  both source and destination: UPDATE OR REPLACE from an unenrolled ID onto an
+  enrolled ID otherwise bypasses INSERT and DELETE guards. A real failing-before,
+  passing-after fixture is saved in `kanban_contract_pilot_replace_red.txt`.
+  Audit retention is part of this pilot's operational scope, not a global
+  task-retention change.
 
 ## Source write-route inventory
 

@@ -1,6 +1,6 @@
 {
   "apply_replay_idempotent": true,
-  "freeze_point": "run-insert:worker:1794424845",
+  "freeze_point": "run-insert:worker:1794425220",
   "fresh_critic": "synthetic declared identity; not an external model review",
   "kind": "OFFLINE_SYNTHETIC_FIXTURE_NOT_LIVE_INCIDENCE",
   "metrics": {
@@ -8,7 +8,7 @@
     "coverage_loss_rejections": 0,
     "enrolled_cards": 1,
     "frozen_cards": 1,
-    "mean_review_latency_seconds": 0.0014557838439941406,
+    "mean_review_latency_seconds": 0.0010781288146972656,
     "proposal_cards": 1,
     "proposal_frequency_per_frozen_card": 1.0,
     "proposals": 1,

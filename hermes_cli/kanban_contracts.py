@@ -236,7 +236,7 @@ CREATE TRIGGER IF NOT EXISTS contract_no_task_replace BEFORE INSERT ON tasks
 WHEN EXISTS (SELECT 1 FROM contract_policies WHERE task_id=NEW.id)
 BEGIN SELECT RAISE(ABORT,'contract enrolled task cannot be replaced'); END;
 CREATE TRIGGER IF NOT EXISTS contract_no_task_rename BEFORE UPDATE OF id ON tasks
-WHEN OLD.id IS NOT NEW.id AND EXISTS (SELECT 1 FROM contract_policies WHERE task_id=OLD.id)
+WHEN OLD.id IS NOT NEW.id AND EXISTS (SELECT 1 FROM contract_policies WHERE task_id IN (OLD.id,NEW.id))
 BEGIN SELECT RAISE(ABORT,'contract enrolled task cannot be renamed'); END;
 """
 _TABLES = ("contract_policies", "contract_revisions", "contract_proposals", "contract_attestations", "contract_decisions", "contract_applications")

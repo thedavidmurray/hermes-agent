@@ -127,6 +127,19 @@ def test_unenrolled_cards_unchanged(board):
     assert kb.get_task(conn, tid).body == "still unstructured"
 
 
+def test_update_or_replace_cannot_overwrite_enrolled_id_from_other_card(board):
+    conn, tid, pilot = board
+    original = claim(board)
+    other = kb.create_task(conn, title="other", body="unprotected", assignee="worker")
+    with pytest.raises(sqlite3.DatabaseError):
+        conn.execute("UPDATE OR REPLACE tasks SET id=? WHERE id=?", (tid, other))
+    kept = kb.get_task(conn, tid)
+    untouched = kb.get_task(conn, other)
+    assert kept is not None and kept.body == BODY
+    assert untouched is not None and untouched.body == "unprotected"
+    assert pilot.latest(tid)["id"] == original["id"]
+
+
 def test_blind_packet_is_allowlist_and_records_exposure(board):
     conn, tid, pilot = board
     claim(board)

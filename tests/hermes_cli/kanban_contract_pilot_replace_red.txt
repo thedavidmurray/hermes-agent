@@ -1,0 +1,22 @@
+INTENTIONAL RED EVIDENCE BEFORE TASK-ID COLLISION FIX
+COMMAND: env -u HERMES_HOME -u HERMES_PROFILE -u HERMES_DELEGATED_CHILD_CONTEXT HERMES_PYTHON=/Users/djm/.hermes/hermes-agent/venv/bin/python scripts/run_tests.sh --jobs 1 tests/hermes_cli/test_kanban_contracts.py -q -k test_update_or_replace_cannot_overwrite_enrolled_id_from_other_card -p no:cacheprovider --basetemp=/Users/djm/.hermes/profiles/kilo/cache/scratch/t_adbc7dcc-red
+EXIT_CODE: 1
+
+
+--- tests/hermes_cli/test_kanban_contracts.py ---
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_____ test_update_or_replace_cannot_overwrite_enrolled_id_from_other_card ______
+
+board = (<hermes_cli.sqlite_safe_read.TrackedConnection object at 0x10b0dea50>, 't_374bea6e', <hermes_cli.kanban_contracts.Pilot object at 0x10b112e50>)
+
+    def test_update_or_replace_cannot_overwrite_enrolled_id_from_other_card(board):
+        conn, tid, pilot = board
+        original = claim(board)
+        other = kb.create_task(conn, title="other", body="unprotected", assignee="worker")
+>       with pytest.raises(sqlite3.DatabaseError):
+E       Failed: DID NOT RAISE DatabaseError
+
+tests/hermes_cli/test_kanban_contracts.py:134: Failed
+
+GREEN EVIDENCE: final kanban_contract_pilot_results.txt includes this case.
