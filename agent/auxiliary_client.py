@@ -4364,6 +4364,20 @@ def _try_main_provider_route(
     return client, resolved or main_model, resolved_provider
 
 
+def _configured_fallback_chain_present() -> bool:
+    """True when config declares any usable fallback route (``fallback_providers``/``fallback_model``).
+
+    Lets :func:`_discovery_chain_allowed` tell "nothing was declared" apart from "everything declared
+    was exhausted": the refusal warning must not tell an operator to declare a fallback they already
+    have. Best-effort — any config/load error reports "absent" and keeps the original message."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.fallback_config import get_fallback_chain
+        return bool(get_fallback_chain(load_config_readonly()))
+    except Exception:
+        return False
+
+
 def _discovery_chain_allowed(main_provider: str, task: Optional[str] = None) -> bool:
     """The built-in discovery chain is a convenience for installs with NO selected main provider.
     Once the user picked one, every auxiliary route must be a provider they configured (main,
@@ -4372,6 +4386,16 @@ def _discovery_chain_allowed(main_provider: str, task: Optional[str] = None) -> 
     compression silently charged to a Nous Portal balance)."""
     if (main_provider or "").strip().lower() in {"", "auto"}:
         return True
+    if _configured_fallback_chain_present():
+        # A fallback IS declared — it just produced no client (entries unhealthy, out of capacity, or
+        # unresolvable). Claiming "no fallback_chain … configured" here is false and sends on-call
+        # chasing a config that already exists; name the real cause instead.
+        logger.warning(
+            "Auxiliary %s: main provider %s is unavailable and every configured fallback "
+            "(fallback_chain / fallback_providers) was exhausted, unhealthy or unreachable — "
+            "refusing to guess another logged-in provider. Re-authenticate (`hermes model`) "
+            "or add a reachable fallback.", task or "call", main_provider)
+        return False
     logger.warning(
         "Auxiliary %s: main provider %s is unavailable and no fallback_chain / fallback_providers is "
         "configured — refusing to guess another logged-in provider. Re-authenticate (`hermes model`) "
