@@ -641,7 +641,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return
         launch_scope = _facade().hermes_home_key(_facade().get_process_hermes_home())
         if self._manager.scope_key != launch_scope:
-            _facade().logger.warning(
+            # Bundled auth backends are discovered in every home by design. Their
+            # non-launch registration is a normal skip, not a config conflict.
+            # Keep warnings for user/project/entry-point attempts at host auth.
+            log = (
+                _facade().logger.debug
+                if self.manifest.source == "bundled"
+                else _facade().logger.warning
+            )
+            log(
                 "Plugin '%s' tried to register dashboard-auth provider %r "
                 "from profile scope %s; ignoring it because dashboard auth "
                 "is owned by launch scope %s.",

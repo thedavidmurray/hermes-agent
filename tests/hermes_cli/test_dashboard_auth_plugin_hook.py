@@ -190,6 +190,52 @@ def test_profile_manager_cannot_replace_launch_home_auth_provider():
     assert "basic" not in profile_manager._ownership_ledger
 
 
+@pytest.mark.parametrize("source", ["bundled", "user", "project", "entrypoint"])
+def test_foreign_auth_registration_log_level_preserves_ownership(source, caplog):
+    """Normal bundled discovery is quiet; foreign extension attempts stay visible."""
+    import logging
+
+    manager, ctx = _real_ctx()
+    launch_provider = _Basic("launch")
+    ctx.register_dashboard_auth_provider(launch_provider)
+    profile_manager = PluginManager(
+        scope_key=hermes_home_key(Path(manager.scope_key) / "profiles" / "bot")
+    )
+    profile_ctx = PluginContext(
+        PluginManifest(name="basic", version="0.0.1", kind="backend", source=source),
+        manager=profile_manager,
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="hermes_cli.plugins"):
+        for _ in range(3):
+            assert profile_ctx.register_dashboard_auth_provider(_Basic("foreign")) is None
+
+    skipped = [r for r in caplog.records if "is owned by launch scope" in r.message]
+    assert len(skipped) == 3
+    expected_level = logging.DEBUG if source == "bundled" else logging.WARNING
+    assert all(r.levelno == expected_level for r in skipped)
+    assert get_provider("basic") is launch_provider
+    assert profile_manager._ownership_ledger == {}
+    profile_manager.unload()
+    assert get_provider("basic") is launch_provider
+
+
+@pytest.mark.parametrize("source", ["bundled", "user"])
+def test_launch_auth_registration_still_registers_and_logs(source, caplog):
+    """Noise handling must not skip or downgrade legitimate launch registrations."""
+    import logging
+
+    manager, ctx = _real_ctx()
+    ctx.manifest.source = source
+    provider = _Basic("launch")
+    with caplog.at_level(logging.INFO, logger="hermes_cli.plugins"):
+        registration = ctx.register_dashboard_auth_provider(provider)
+    assert registration is not None
+    assert get_provider("basic") is provider
+    assert "basic" in manager._ownership_ledger
+    assert any("registered dashboard-auth provider" in r.message for r in caplog.records)
+
+
 def test_profile_directory_can_be_the_process_launch_home(monkeypatch, tmp_path):
     """A process launched directly into a profile owns dashboard auth."""
     launch_home = tmp_path / "profiles" / "bot"
