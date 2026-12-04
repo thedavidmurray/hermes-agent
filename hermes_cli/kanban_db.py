@@ -1118,6 +1118,19 @@ def _normalize_task_skills(skills: Optional[Iterable[str]]) -> Optional[list[str
     return cleaned
 
 
+def _find_by_idempotency_key(conn: sqlite3.Connection, key: str) -> Optional[str]:
+    """Id of the newest non-archived task holding ``key``, or ``None``. Logs the dedupe."""
+    row = conn.execute(
+        "SELECT id, status FROM tasks WHERE idempotency_key = ? AND status != 'archived' "
+        "ORDER BY created_at DESC LIMIT 1", (key,),
+    ).fetchone()
+    if not row:
+        return None
+    _log.info("kanban create deduped: idempotency_key=%s -> existing %s (%s)",
+                key, row["id"], row["status"])
+    return row["id"]
+
+
 def create_task(
     conn: sqlite3.Connection, *, title: str, body: Optional[str] = None,
     assignee: Optional[str] = None, created_by: Optional[str] = None,
@@ -1186,16 +1199,13 @@ def create_task(
     parents = tuple(p for p in parents if p)
     skills_list = _normalize_task_skills(skills)
 
-    # Idempotency check BEFORE the write txn (no lock held); a concurrent-create
-    # race may insert twice, the next lookup stabilises on the newest.
+    # Fast path: an existing card with this key is returned without taking the
+    # write lock. The authoritative check is repeated inside the IMMEDIATE write
+    # txn below, so two concurrent creates with one key yield exactly one card.
     if idempotency_key:
-        row = conn.execute(
-            "SELECT id FROM tasks WHERE idempotency_key = ? "
-            "AND status != 'archived' "
-            "ORDER BY created_at DESC LIMIT 1", (idempotency_key,),
-        ).fetchone()
-        if row:
-            return row["id"]
+        existing = _find_by_idempotency_key(conn, idempotency_key)
+        if existing:
+            return existing
 
     now = int(time.time())
 
@@ -1213,6 +1223,10 @@ def create_task(
             # allow_nested: graph builders compose create_task under one outer
             # commit so the dispatcher never sees a half-built graph.
             with write_txn(conn, allow_nested=True):
+                if idempotency_key:
+                    existing = _find_by_idempotency_key(conn, idempotency_key)
+                    if existing:
+                        return existing
                 task_status, tenant = initial_task_state(conn, parents, initial_status, triage, tenant)
                 # Project worktree: fresh dir under the repo + deterministic
                 # branch, instead of the random ``wt/<id>`` worker fallback.
