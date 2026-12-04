@@ -15,6 +15,7 @@ locks). Schema: tasks, task_links, task_comments, task_events, task_runs, attach
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -1116,6 +1117,22 @@ def _normalize_task_skills(skills: Optional[Iterable[str]]) -> Optional[list[str
             "capabilities (e.g. `web`, `browser`, `terminal`)."
         )
     return cleaned
+
+
+def derive_idempotency_key(source: str, event_id: Optional[str], title: str,
+                           body: Optional[str] = None) -> str:
+    """Idempotency key for a card created by an inbound door (webhook, relay, platform
+    message, cron tick), so a redelivered event returns the existing card.
+
+    ``<source>:`` + sha256 over (source, event_id, body_hash); body_hash covers title + body
+    with whitespace stripped and collapsed. ``event_id`` is the door's native id (delivery /
+    message id, ``job@scheduled_instant``); ``None``/"" falls back to (source, body_hash), so
+    any identical open card from that source is the duplicate."""
+    def norm(text: Optional[str]) -> str:
+        return " ".join((text or "").split())
+    body_hash = hashlib.sha256(f"{norm(title)}\n{norm(body)}".encode()).hexdigest()
+    digest = hashlib.sha256("\0".join((source, event_id or "", body_hash)).encode()).hexdigest()
+    return f"{source}:{digest[:40]}"
 
 
 def _find_by_idempotency_key(conn: sqlite3.Connection, key: str) -> Optional[str]:

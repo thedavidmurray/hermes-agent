@@ -1123,6 +1123,38 @@ def _persisted_session_id(session_id: Optional[str]) -> Optional[str]:
         return session_id if state.sessions.get(session_id) else None
 
 
+def _inbound_idempotency_key(kb, title: str, body: Optional[str], assignee: str) -> Optional[str]:
+    """Derived key for a card created while handling an inbound event, so a redelivered
+    webhook / relay / platform message or a re-fired cron tick returns the existing card.
+    ``None`` outside an inbound turn (CLI, TUI, Kanban worker): those creates stay unkeyed.
+
+    Keyed by the event id plus title/body (and assignee, folded into the event id), not by the
+    event id alone: one inbound message may legitimately fan out into several cards, and a
+    re-run agent that words a card differently gets a duplicate rather than the wrong card
+    back. The cost: an agent deliberately filing two identical cards for one assignee in one
+    turn gets one card."""
+    from cron.execution_identity import current_cron_execution
+    from gateway.session_context import current_turn_event
+
+    run = current_cron_execution()
+    if run is not None:
+        # The scheduled occurrence names the tick; an off-schedule run (Run now) has none,
+        # so its execution id stands in (a manual re-run is a new run, not a redelivery).
+        tick = run.scheduled_instant or f"exec:{run.execution_id}"
+        return kb.derive_idempotency_key("cron", f"{run.job_id}@{tick}|{assignee}", title, body)
+    event = current_turn_event()
+    source = getattr(event, "source", None)
+    platform = getattr(getattr(source, "platform", None), "value", None) or getattr(source, "platform", None)
+    if not platform:
+        return None
+    msg = getattr(event, "message_id", None) or getattr(source, "message_id", None)
+    # Message ids are only unique per chat (Telegram), so the chat id is part of the event id.
+    # No message id: fall back to (source, body hash) — any identical open card from this
+    # platform for this assignee is the duplicate.
+    event_id = f"{getattr(source, 'chat_id', '') or ''}:{msg}" if msg else ""
+    return kb.derive_idempotency_key(str(platform), f"{event_id}|{assignee}", title, body)
+
+
 @_kanban_handler("kanban_create")
 def _handle_create(args: dict, **kw) -> str:
     """Create a (child) task; orchestrator workers use this to fan out."""
@@ -1167,8 +1199,11 @@ def _handle_create(args: dict, **kw) -> str:
             if (workspace_kind is None and workspace_path is None) or same_dir_workspace(
                     workspace_kind, workspace_path, self_task.workspace_kind, self_task.workspace_path):
                 project_id, project_source_task_id = self_task.project_id, self_task.id
+        clean_title, clean_body = _redact(str(title).strip()), _redact_opt(args.get("body"))
+        idempotency_key = (args.get("idempotency_key")
+                           or _inbound_idempotency_key(kb, clean_title, clean_body, str(assignee)))
         new_tid = kb.create_task(
-            conn, title=_redact(str(title).strip()), body=_redact_opt(args.get("body")),
+            conn, title=clean_title, body=clean_body,
             assignee=str(assignee),
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
             priority=_opt_int(args.get("priority"), 0),
@@ -1178,7 +1213,7 @@ def _handle_create(args: dict, **kw) -> str:
             board=args.get("board"),
             project_source_task_id=project_source_task_id, triage=triage,
             creator_task_id=self_tid,
-            idempotency_key=args.get("idempotency_key"),
+            idempotency_key=idempotency_key,
             max_runtime_seconds=_opt_int(args.get("max_runtime_seconds")), skills=skills,
             model_override=model_override, provider_override=provider_override,
             goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),

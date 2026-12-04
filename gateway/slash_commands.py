@@ -379,6 +379,8 @@ class GatewaySlashCommandsMixin(
             else:
                 action = tok
                 break
+        if action == "create" and "--idempotency-key" not in text:
+            text = f"{text} --idempotency-key {shlex.quote(self._kanban_create_key(event, text))}"
         try:
             output = await asyncio.to_thread(run_slash, text)
         except Exception as exc:  # pragma: no cover - defensive
@@ -400,6 +402,19 @@ class GatewaySlashCommandsMixin(
         if len(output) > 3800:
             output = output[:3800] + "\n" + t("gateway.kanban.truncated_suffix")
         return output or t("gateway.kanban.no_output")
+
+    @staticmethod
+    def _kanban_create_key(event: MessageEvent, command: str) -> str:
+        """Idempotency key for ``/kanban create`` from a chat message, so a redelivered or
+        replayed message returns the card it already made. Event id = chat id + message id
+        (message ids are per-chat on Telegram); the whole command line stands in for title +
+        body. No message id: falls back to (platform, command hash)."""
+        from hermes_cli.kanban_db import derive_idempotency_key
+
+        source = event.source
+        platform = getattr(source.platform, "value", source.platform) or "gateway"
+        msg = event.message_id or getattr(source, "message_id", None)
+        return derive_idempotency_key(str(platform), f"{source.chat_id}:{msg}" if msg else None, command)
 
     async def _kanban_auto_subscribe(self, event: MessageEvent, task_id: str, requested_board) -> bool:
         """Subscribe the event's chat to *task_id* notifications (notify+wake). False when the
