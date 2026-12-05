@@ -56,6 +56,13 @@ def build_kanban_policy(connection, params, config):
         goal_text='\n\n'.join(p for p in (task.title, task.body) if p), context=context,
         max_runtime_seconds=task.max_runtime_seconds, accept_hooks=True)
     context['db'] = str(path)
+    # Durable steps (docs/design/run-steps-resume.md): only a run the dispatcher claimed with
+    # checkpointing carries these keys, so with ``kanban.durable_steps`` off the policy is unchanged.
+    run_keys = run.keys()
+    if 'checkpointing' in run_keys and run['checkpointing'] == 1:
+        context['checkpointing'] = 1
+        if run['resume_of_run_id'] is not None:
+            context['resume_of_run_id'] = int(run['resume_of_run_id'])
     request = json.loads(policy.request_json)
     request.update(source='kanban', board=board, task_id=task.id, run_id=task.current_run_id)
     return replace(policy, source='kanban', platform='cli', toolsets=tuple(sorted(set(policy.toolsets) | {'kanban'})),
@@ -143,6 +150,8 @@ async def run_task(connection, params):
                      'request_id': request_id, 'pid': os.getpid(), 'birth': worker_birth(psutil.Process())},
                     run_id=task.current_run_id)
     from gateway.session_runtime_workers import tracked_write
+    if context.get('resume_of_run_id') is not None:
+        await tracked_write(authority, lambda: _seed_resume(authority, ref, params, context, owner_db))
     await tracked_write(authority, admit_claim)
     await connection.resume(ref, {})
     # Finite like the `chat -q` worker it replaced: nobody can answer an approval or clarify in a
@@ -165,6 +174,24 @@ async def run_task(connection, params):
     return {'session_id': ref.session_id, 'receipt': asdict(receipt)}
 
 
+def _seed_resume(authority, ref, params, context, owner_db):
+    """A supervised resume (spec §3): prove the source run's history and seed this run's still-empty
+    session from it, once. Unproven history or an unsafe step left incomplete blocks the card
+    ``needs_input`` instead, and the attempt never reaches admission."""
+    from hermes_cli import kanban_run_steps as steps
+    from hermes_cli.kanban_db_connect import connect_closing
+    if steps.resume_seed_marker(authority.db, ref.session_id) is not None:
+        return  # a retry of an attempt that already seeded this session
+    source = int(context['resume_of_run_id'])
+    with connect_closing(Path(context['db'])) as conn:
+        try:
+            plan = steps.resume_plan(conn, authority.db, source, owner_db_path=owner_db)
+        except steps.ResumeEscalation as esc:
+            steps.escalate_resume(conn, params['task_id'], params['run_id'], source, esc)
+            raise RuntimeStoreError('kanban_resume_escalated') from esc
+    steps.seed_resume_session(authority.db, ref.session_id, plan)
+
+
 def bind_worker_context(frame):
     """Only the adopted private exec calls this, before tool discovery imports."""
     import os
@@ -183,6 +210,9 @@ def bind_worker_context(frame):
             env[key] = value
     if context['goal_mode']:
         env['HERMES_KANBAN_GOAL_MODE'] = '1'
+    if context.get('checkpointing') == 1:
+        from hermes_cli.kanban_run_steps import CHECKPOINT_ENV
+        env[CHECKPOINT_ENV] = '1'
     from hermes_cli.kanban_db_dispatch import _worker_terminal_timeout_env
     for key in ('TERMINAL_TIMEOUT', 'TERMINAL_MAX_FOREGROUND_TIMEOUT'):
         value = _worker_terminal_timeout_env(context['max_runtime_seconds'], os.environ.get(key))
@@ -437,6 +467,11 @@ def _run_task_turns(agent, frame, history, context):
     if missing and not loaded:
         raise ValueError('kanban_skills_unavailable')
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
+    if context.get('resume_of_run_id') is not None:
+        from hermes_cli.kanban_run_steps import resume_note, resume_seed_marker
+        marker = resume_seed_marker(agent._session_db, agent.session_id)
+        if marker:
+            prompt = resume_note(marker) + '\n\n' + prompt
     result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
 
     def recover(nudge):

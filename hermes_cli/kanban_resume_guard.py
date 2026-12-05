@@ -26,16 +26,86 @@ import os
 logger = logging.getLogger(__name__)
 
 
-def _dispatcher_owned_run() -> bool:
-    """This process holds a dispatcher-granted Kanban task (``HERMES_KANBAN_TASK``, exactly
-    what ``_default_spawn`` injects into worker children). That is the grant boundary: only a
-    run the dispatcher owns — task, run id, claim, heartbeat — may continue a worker
-    transcript, so it is exempt from the guard."""
+_CLAIM_PINS = ("HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID", "HERMES_KANBAN_CLAIM_LOCK",
+               "HERMES_KANBAN_BOARD", "HERMES_KANBAN_DB")
+
+
+def _session_env():
     try:
         from gateway.session_context import get_session_env
     except ImportError:  # no gateway context (plain CLI child) — read the process env
         get_session_env = os.environ.get
-    return bool(str(get_session_env("HERMES_KANBAN_TASK", "") or "").strip())
+    return get_session_env
+
+
+def _durable_steps_enabled() -> bool:
+    try:
+        from hermes_cli.kanban_run_steps import durable_steps_enabled
+        return durable_steps_enabled()
+    except Exception:
+        return False
+
+
+def _admitted_sessions(db_path: str, task_id: str, run_id: int) -> set[str]:
+    """``owner_admitted.session_id`` of the run and of the run it resumes (read-only)."""
+    import json
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        runs = [run_id]
+        row = conn.execute("SELECT resume_of_run_id FROM task_runs WHERE id = ? AND task_id = ?",
+                           (run_id, task_id)).fetchone()
+        if row and row[0] is not None:
+            runs.append(int(row[0]))
+        sessions = set()
+        for rid in runs:
+            ev = conn.execute(
+                "SELECT payload FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'owner_admitted' "
+                "ORDER BY id DESC LIMIT 1", (task_id, rid)).fetchone()
+            sid = (json.loads(ev[0]) or {}).get("session_id") if ev and ev[0] else None
+            if sid:
+                sessions.add(str(sid))
+        return sessions
+
+
+def _supervised_claim_owns(db, session_id, claim) -> bool:
+    """Durable-steps exemption (spec §4): every pin present, the claim live and unexpired, and the
+    session's conversation root is the run's own admitted session or its resume source's. Any
+    missing pin, mismatch or read error refuses."""
+    if any(not claim.get(pin) for pin in _CLAIM_PINS) or not str(claim["HERMES_KANBAN_RUN_ID"]).isdigit():
+        return False
+    try:
+        from agent.kanban_turn_recovery import worker_claim_is_live
+        if not worker_claim_is_live(task_id=claim["HERMES_KANBAN_TASK"], db_path=claim["HERMES_KANBAN_DB"],
+                                    run_id=claim["HERMES_KANBAN_RUN_ID"],
+                                    claim_lock=claim["HERMES_KANBAN_CLAIM_LOCK"], verify_pid=False):
+            return False
+        admitted = _admitted_sessions(claim["HERMES_KANBAN_DB"], claim["HERMES_KANBAN_TASK"],
+                                      int(claim["HERMES_KANBAN_RUN_ID"]))
+        if not admitted or not session_id:
+            return False
+        root = db.get_conversation_root(session_id)
+        return root in admitted or session_id in admitted
+    except Exception:
+        logger.warning("kanban resume ownership check failed for %s (refusing)", session_id, exc_info=True)
+        return False
+
+
+def _dispatcher_owned_run(db=None, session_id=None, claim=None) -> bool:
+    """This process holds a dispatcher-granted Kanban run, the one legitimate supervised
+    continuation of a worker transcript, so it is exempt from the guard.
+
+    With ``kanban.durable_steps`` off (the default) the grant is ``HERMES_KANBAN_TASK`` alone,
+    exactly what ``_default_spawn`` injects into worker children. With it on, the exemption
+    needs the full live claim (``_supervised_claim_owns``). ``claim`` defaults to the env pins."""
+    get_session_env = _session_env()
+    if not _durable_steps_enabled():
+        task = claim.get("HERMES_KANBAN_TASK") if claim is not None else get_session_env("HERMES_KANBAN_TASK", "")
+        return bool(str(task or "").strip())
+    if claim is None:
+        claim = {pin: str(get_session_env(pin, "") or "").strip() for pin in _CLAIM_PINS}
+    return _supervised_claim_owns(db, session_id, claim)
 
 
 def kanban_resume_refusal(db, session_id: str, *, persistence=None):
@@ -49,7 +119,7 @@ def kanban_resume_refusal(db, session_id: str, *, persistence=None):
     """
     if not session_id:
         return None
-    if _dispatcher_owned_run():
+    if _dispatcher_owned_run(db, session_id):
         return None
     probe = getattr(db, "is_kanban_owned_session", None) if persistence is None else None
     if persistence is None and probe is None:  # lightweight adaptor DB without the method — cannot classify
