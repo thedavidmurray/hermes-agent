@@ -931,6 +931,9 @@ _TASK_RUN_COLUMNS = (
     # Spawn-time start fingerprint of the run's worker_pid (PID-reuse guard for the
     # terminal-worker reaper; NULL = legacy row, never signalled).
     ("worker_started_at", "worker_started_at INTEGER"),
+    # Durable steps (kanban.durable_steps): inert 0 / NULL while the flag is off.
+    ("checkpointing", "checkpointing INTEGER NOT NULL DEFAULT 0"),
+    ("resume_of_run_id", "resume_of_run_id INTEGER"),
 )
 
 
@@ -1117,7 +1120,7 @@ _REBUILD_SPECS = {
         " worker_pid INTEGER, worker_started_at INTEGER, max_runtime_seconds INTEGER,"
         " last_heartbeat_at INTEGER, started_at INTEGER NOT NULL,"
         " ended_at INTEGER, outcome TEXT, summary TEXT, metadata TEXT,"
-        " error TEXT)",
+        " error TEXT, checkpointing INTEGER NOT NULL DEFAULT 0, resume_of_run_id INTEGER)",
         (
             "CREATE INDEX idx_runs_task ON task_runs(task_id, started_at)",
             "CREATE INDEX idx_runs_status ON task_runs(status)",

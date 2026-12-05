@@ -937,7 +937,33 @@ CREATE TABLE IF NOT EXISTS task_runs (
     --          gave_up | reclaimed | (null while still running)
     summary             TEXT,
     metadata            TEXT,
-    error               TEXT
+    error               TEXT,
+    -- Durable steps (kanban.durable_steps, docs/design/run-steps-resume.md): 1 when the
+    -- dispatcher claimed this run with step checkpointing on; the crashed run this one
+    -- resumes, else NULL. Both inert (0/NULL) with the flag off.
+    checkpointing       INTEGER NOT NULL DEFAULT 0,
+    resume_of_run_id    INTEGER
+);
+
+-- Step log inside one run (durable steps). ``output_ref`` points at the output (a state.db
+-- row or an attachment blob), never an inline copy. ``step_key`` is NOT the workflow step key.
+CREATE TABLE IF NOT EXISTS run_steps (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id       INTEGER NOT NULL,
+    task_id      TEXT NOT NULL,
+    seq          INTEGER NOT NULL,
+    step_key     TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('tool_call', 'llm_turn', 'artifact')),
+    tool_name    TEXT,
+    input_hash   TEXT NOT NULL,
+    output_ref   TEXT,
+    replay_class TEXT NOT NULL CHECK (replay_class IN ('safe', 'unsafe')),
+    status       TEXT NOT NULL CHECK (status IN ('started', 'completed')),
+    claim_lock   TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    completed_at INTEGER,
+    UNIQUE (run_id, seq),
+    UNIQUE (run_id, step_key)
 );
 
 -- Files attached to a task (PDFs, images, source documents). The blob
@@ -985,6 +1011,7 @@ CREATE INDEX IF NOT EXISTS idx_comments_task         ON task_comments(task_id, c
 CREATE INDEX IF NOT EXISTS idx_events_task           ON task_events(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_runs_task             ON task_runs(task_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_runs_status           ON task_runs(status);
+CREATE INDEX IF NOT EXISTS idx_run_steps_task        ON run_steps(task_id, run_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_task      ON task_attachments(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notify_task           ON kanban_notify_subs(task_id);
 """
@@ -1791,6 +1818,10 @@ def add_attachment(
             conn, task_id, "attached",
             {"filename": filename.strip(), "size": int(size), "by": uploaded_by},
         )
+        # Durable steps: an attachment written under this task's live checkpointing run is an
+        # ``artifact`` step, recorded in this same txn (no-op otherwise).
+        from hermes_cli.kanban_run_steps import record_artifact_in_txn
+        record_artifact_in_txn(conn, task_id, int(cur.lastrowid or 0), stored_path)
         return int(cur.lastrowid or 0)
 
 
@@ -2144,6 +2175,12 @@ def _claim_and_open_run(
         "SELECT assignee, max_runtime_seconds, current_step_key "
         "FROM tasks WHERE id = ?", (task_id,),
     ).fetchone()
+    # Durable steps (docs/design/run-steps-resume.md §3): with ``kanban.durable_steps`` on, the run
+    # checkpoints, and a claim after a checkpointed crash resumes it. Decided here, inside the claim
+    # txn, for both lanes; with the flag off nothing below runs and the claim is unchanged.
+    from hermes_cli import kanban_run_steps as _steps
+    durable = _steps.durable_steps_enabled()
+    resume_of = _steps.resume_source_for_claim(conn, task_id) if durable else None
     run_cur = conn.execute(
         """
         INSERT INTO task_runs (
@@ -2158,6 +2195,11 @@ def _claim_and_open_run(
         ),
     )
     run_id = run_cur.lastrowid
+    if durable:
+        conn.execute("UPDATE task_runs SET checkpointing = 1, resume_of_run_id = ? WHERE id = ?",
+                     (resume_of, run_id))
+        if resume_of is not None:
+            event_extra = {**(event_extra or {}), "resume_of": resume_of}
     conn.execute("UPDATE tasks SET current_run_id = ? WHERE id = ?", (run_id, task_id))
     _append_event(
         conn, task_id, "claimed",
@@ -3834,7 +3876,7 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
 def _delete_task_relations(conn: sqlite3.Connection, task_id: str) -> None:
     """Delete every row referencing ``task_id`` (schema has no ON DELETE CASCADE)."""
     conn.execute("DELETE FROM task_links WHERE parent_id = ? OR child_id = ?", (task_id, task_id))
-    for table in ("task_comments", "task_events", "task_runs", "kanban_notify_subs"):
+    for table in ("task_comments", "task_events", "task_runs", "run_steps", "kanban_notify_subs"):
         conn.execute(f"DELETE FROM {table} WHERE task_id = ?", (task_id,))
 
 
