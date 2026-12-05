@@ -444,16 +444,35 @@ def finish_text_response(
     # Make the answer durable before leaving the loop (_DB_PERSISTED_MARKER keeps
     # _persist_session idempotent). Failure must NOT abort the turn: finalize retries.
     try:
-        agent._flush_messages_to_session_db(messages, conversation_history)
+        _final_flushed = agent._flush_messages_to_session_db(messages, conversation_history) is not False
     except Exception:
+        _final_flushed = False
         logger.warning(
             "final text-turn flush failed (session=%s) — reply is "
             "not yet durable; relying on finalize_turn retry",
             getattr(agent, "session_id", None) or "none",
             exc_info=True,
         )
+    if _final_flushed:
+        _complete_kanban_llm_step(agent, final_msg)
 
     _turn_exit_reason = f"text_response(finish_reason={finish_reason})"
     if not agent.quiet_mode:
         agent._safe_print(f"🎉 Conversation completed after {api_call_count} OpenAI-compatible API call(s)")
     return _verdict("break")
+
+
+def _complete_kanban_llm_step(agent: Any, final_msg: dict) -> None:
+    """Durable steps (kanban.durable_steps): the final text turn's ``llm_turn`` step is complete once
+    its row is durable. Best-effort: no effect depends on it, and an unrecorded LLM turn is simply
+    re-run on resume."""
+    from hermes_cli.kanban_run_steps import recorder_for
+    recorder = recorder_for(agent)
+    if recorder is None:
+        return
+    from agent.message_metadata import message_uid_or_none
+    try:
+        recorder.complete_llm(str(getattr(agent, "_current_api_request_id", "") or ""),
+                              str(agent.session_id or ""), message_uid_or_none(final_msg))
+    except Exception as exc:
+        logger.warning("kanban llm step not completed (session=%s): %s", agent.session_id or "none", exc)

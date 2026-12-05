@@ -161,6 +161,26 @@ def run_tool_round(
         failed = True
         return _verdict("break")
 
+    # Durable steps (kanban.durable_steps): this LLM turn's output is now durable; remember each
+    # call's model-emitted arguments for its step hash. A board that cannot record it ends the turn
+    # before any tool runs, like a failed persist.
+    from hermes_cli.kanban_run_steps import StepLeaseLost, recorder_for
+    _recorder = recorder_for(agent)
+    if _recorder is not None:
+        from agent.message_metadata import message_uid_or_none
+        try:
+            _recorder.note_tool_calls(assistant_msg)
+            _recorder.complete_llm(str(getattr(agent, "_current_api_request_id", "") or ""),
+                                   str(agent.session_id or ""), message_uid_or_none(assistant_msg))
+        except Exception as exc:
+            agent._last_persistence_error_cause = (
+                "kanban_lease_lost" if isinstance(exc, StepLeaseLost) else "kanban_step_unrecorded")
+            logger.warning("kanban llm step not recorded (session=%s): %s", agent.session_id or "none", exc)
+            _turn_exit_reason = "session_persistence_failed"
+            final_response = ""
+            failed = True
+            return _verdict("break")
+
     # A UI must never observe an assistant/tool-call row that is only an in-memory
     # projection: emit interim commentary after the DB append.
     if not duplicate_previous_interim:

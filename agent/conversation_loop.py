@@ -1577,6 +1577,25 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     return verdict
 
 
+def _begin_kanban_llm_step(agent, s: _LoopState) -> bool:
+    """Durable steps (kanban.durable_steps): record this model call's ``llm_turn`` step before it is
+    issued (provider retries reuse it: one row per ``api_request_id``). False ends the turn like a
+    failed persist; True when recorded or when the run does not checkpoint."""
+    from hermes_cli.kanban_run_steps import StepLeaseLost, recorder_for
+    recorder = recorder_for(agent)
+    if recorder is None:
+        return True
+    try:
+        recorder.begin_llm(str(s.api_request_id), str(agent.session_id or ""), s.messages)
+    except Exception as exc:
+        agent._last_persistence_error_cause = (
+            "kanban_lease_lost" if isinstance(exc, StepLeaseLost) else "kanban_step_unrecorded")
+        logger.warning("kanban llm step not recorded (session=%s): %s", agent.session_id or "none", exc)
+        s._turn_exit_reason, s.final_response, s.failed = "session_persistence_failed", "", True
+        return False
+    return True
+
+
 def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     """One API call with its retry/recovery loop (guard → build → call → check, error handlers).
 
@@ -1771,6 +1790,8 @@ def _run_conversation_turn(
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
         s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
+        if not _begin_kanban_llm_step(agent, s):
+            break
 
         early_result = _run_api_retry_loop(agent, s)
         if early_result is not None:

@@ -44,7 +44,7 @@ from agent.inline_tool_executors import (
     emit_on_tool_start, emit_terminal_post_tool_call, is_context_engine_tool,
     is_memory_provider_tool, resolve_invoke_tool_executor, tool_hook_ids,
 )
-from agent.message_metadata import stamp_data_use
+from agent.message_metadata import message_uid_or_none, stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
@@ -650,6 +650,51 @@ _PRUNED_TOOL_ARGUMENTS_MESSAGE = (
 )
 
 
+def _kanban_step_failed(agent, exc: BaseException, stage: str) -> None:
+    """A durable-step board write failed: end the turn the way a failed session flush does."""
+    from hermes_cli.kanban_run_steps import StepLeaseLost
+
+    agent._incremental_persistence_failed = True
+    agent._last_persistence_error_cause = (
+        "kanban_lease_lost" if isinstance(exc, StepLeaseLost) else "kanban_step_unrecorded"
+    )
+    logger.warning("kanban step %s not recorded: %s", stage, exc)
+
+
+def _kanban_step_begin(agent, ref: _ToolCallRef) -> str | None:
+    """Record the call's ``started`` step when the run checkpoints; the refusal text when the
+    board could not record it (the call must not run), else None."""
+    from hermes_cli.kanban_run_steps import recorder_for
+
+    recorder = recorder_for(agent)
+    if recorder is None:
+        return None
+    try:
+        recorder.begin_tool(ref.call_id, ref.name, ref.args)
+    except Exception as exc:
+        _kanban_step_failed(agent, exc, f"begin {ref.name}")
+        return "Tool was not executed: the Kanban run could not record this step under its claim."
+    return None
+
+
+def _kanban_step_complete(agent, ref: _ToolCallRef, tool_message: dict) -> bool:
+    """Record the call's ``completed`` step once its result row is durable; False ends the batch."""
+    from hermes_cli.kanban_run_steps import recorder_for
+
+    recorder = recorder_for(agent)
+    if recorder is None:
+        return True
+    uid = message_uid_or_none(tool_message)
+    try:
+        if uid is None:
+            raise RuntimeError("tool result row has no message_uid")
+        recorder.complete_tool(ref.call_id, str(agent.session_id or ""), uid)
+    except Exception as exc:
+        _kanban_step_failed(agent, exc, f"complete {ref.name}")
+        return False
+    return True
+
+
 def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
     """Synthesize the result for a call blocked by scope/plugin/pruned-args (``block_body``, the
     JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal post_tool_call."""
@@ -737,6 +782,17 @@ def _dispatch_authorized_once(
         return _blocked_tool_result(
             agent, ref,
             block_body=block_body, block_error_type=block_error_type, guardrail_decision=guardrail_decision,
+        )
+
+    # Durable steps (kanban.durable_steps): the board records ``started`` before the effect, under
+    # the live claim. If it cannot, the tool never runs and the turn ends like a failed persist.
+    unrecorded = _kanban_step_begin(agent, ref)
+    if unrecorded is not None:
+        _advance_start_order()
+        state.blocked = True
+        return _blocked_tool_result(
+            agent, ref, block_body={"error": unrecorded}, block_error_type="kanban_step_unrecorded",
+            guardrail_decision=None,
         )
 
     if ref.name == "memory":
@@ -1187,6 +1243,9 @@ def _commit_tool_result(
     stamp_data_use(tool_message, sorted(data_use))
     messages.append(tool_message)
     if not _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}"):
+        return None
+    # Durable steps: ``completed`` only after the result row is durable (blocked calls never began).
+    if not blocked and not _kanban_step_complete(agent, ref, tool_message):
         return None
 
     if not blocked:
