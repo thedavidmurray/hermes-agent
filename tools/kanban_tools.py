@@ -1148,11 +1148,14 @@ def _inbound_idempotency_key(kb, title: str, body: Optional[str], assignee: str)
     if not platform:
         return None
     msg = getattr(event, "message_id", None) or getattr(source, "message_id", None)
+    chat = getattr(source, "chat_id", None)
     # Message ids are only unique per chat (Telegram), so the chat id is part of the event id.
-    # No message id: fall back to (source, body hash) — any identical open card from this
-    # platform for this assignee is the duplicate.
-    event_id = f"{getattr(source, 'chat_id', '') or ''}:{msg}" if msg else ""
-    return kb.derive_idempotency_key(str(platform), f"{event_id}|{assignee}", title, body)
+    # No native message id (goal continuations, wake turns): unkeyed. A body-hash fallback
+    # would hand a later, legitimate request the old (possibly done) card and the work
+    # would silently never happen.
+    if not (msg and chat):
+        return None
+    return kb.derive_idempotency_key(str(platform), f"{chat}:{msg}|{assignee}", title, body)
 
 
 @_kanban_handler("kanban_create")

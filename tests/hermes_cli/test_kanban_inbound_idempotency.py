@@ -165,3 +165,43 @@ def test_key_format():
     assert key.startswith("webhook:") and key == kb.derive_idempotency_key("webhook", "d-1", " T ", "B\n")
     assert key != kb.derive_idempotency_key("relay", "d-1", "T", "B")
     assert kb.derive_idempotency_key("cron", None, "T") == kb.derive_idempotency_key("cron", "", "T", "")
+
+
+def test_turn_without_a_message_id_never_dedupes_onto_an_old_card(kanban_home):
+    """Goal continuations and wake turns carry no message id. A later identical request, even
+    in the same chat and after the first card is done, must get a NEW card, not the old one."""
+    with _inbound("telegram", None, chat_id="chat-A"):
+        first = _agent_create(title="Run the regression suite", body="", assignee="qa")
+    with connect_closing() as conn:
+        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (first,))
+        conn.commit()
+    with _inbound("telegram", None, chat_id="chat-B"):
+        other_chat = _agent_create(title="Run the regression suite", body="", assignee="qa")
+    with _inbound("telegram", None, chat_id="chat-A"):
+        later = _agent_create(title="Run the regression suite", body="", assignee="qa")
+    assert len({first, other_chat, later}) == 3 and _count() == 3
+
+
+@pytest.mark.asyncio
+async def test_slash_create_without_a_message_id_is_not_merged(kanban_home):
+    a = await _slash('/kanban create "weekly report" --assignee bob', None, chat_id="chat-A")
+    b = await _slash('/kanban create "weekly report" --assignee bob', None, chat_id="chat-B")
+    assert a.split()[1] != b.split()[1] and _count() == 2
+
+
+@pytest.mark.asyncio
+async def test_slash_create_tolerates_an_event_without_message_id_attribute(kanban_home):
+    """Adapters and test doubles may hand over an event with no message_id attribute at all."""
+    from gateway.config import Platform
+    from gateway.slash_commands import GatewaySlashCommandsMixin as Runner
+
+    runner = object.__new__(Runner)
+
+    async def no_subscribe(*_a, **_k):
+        return False
+
+    runner._kanban_auto_subscribe = no_subscribe
+    event = SimpleNamespace(text='/kanban create "x" --assignee bob',
+                            source=SimpleNamespace(platform=Platform.TELEGRAM, chat_id="c"))
+    out = await Runner._handle_kanban_command(runner, event)
+    assert out.startswith("Created ") and _count() == 1
