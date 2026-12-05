@@ -55,8 +55,9 @@ class StepLeaseLost(RuntimeError):
 
 def _kanban_config() -> dict:
     try:
-        from hermes_cli.config import load_config
-        cfg = (load_config() or {}).get("kanban") or {}
+        # Read-only (no deepcopy): this runs inside every claim txn; callers only .get() it.
+        from hermes_cli.config import load_config_readonly
+        cfg = (load_config_readonly() or {}).get("kanban") or {}
         return cfg if isinstance(cfg, dict) else {}
     except Exception:
         return {}
@@ -356,14 +357,27 @@ def resume_source_for_claim(conn, task_id: str) -> Optional[int]:
     if task is None or int(task["consecutive_failures"] or 0) <= 0:
         return None
     src = conn.execute(
-        "SELECT id, profile, step_key, outcome, checkpointing FROM task_runs "
+        "SELECT id, profile, step_key, outcome, checkpointing, resume_of_run_id FROM task_runs "
         "WHERE task_id = ? ORDER BY id DESC LIMIT 1", (task_id,),
     ).fetchone()
     if (src is None or int(src["checkpointing"] or 0) != 1 or src["outcome"] not in RESUMABLE_OUTCOMES
             or src["profile"] != task["assignee"] or src["step_key"] != task["current_step_key"]):
         return None
-    has_steps = conn.execute("SELECT 1 FROM run_steps WHERE run_id = ? LIMIT 1", (src["id"],)).fetchone()
-    return int(src["id"]) if has_steps else None
+    # A resume that died before recording its first step (startup crash, OOM) carries no steps of
+    # its own, but its source still holds completed steps. Resume that source instead of starting
+    # fresh, or those steps (unsafe ones included) would run again. Bounded walk, cycle-safe.
+    seen: set[int] = set()
+    while src is not None and int(src["id"]) not in seen:
+        seen.add(int(src["id"]))
+        if conn.execute("SELECT 1 FROM run_steps WHERE run_id = ? LIMIT 1", (src["id"],)).fetchone():
+            return int(src["id"])
+        if not src["resume_of_run_id"]:
+            return None
+        src = conn.execute(
+            "SELECT id, profile, step_key, outcome, checkpointing, resume_of_run_id FROM task_runs "
+            "WHERE id = ? AND task_id = ? AND checkpointing = 1", (src["resume_of_run_id"], task_id),
+        ).fetchone()
+    return None
 
 
 # ── resume plan ───────────────────────────────────────────────────────────

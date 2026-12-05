@@ -475,6 +475,29 @@ def test_max_retries_allows_two_resumes(conn, flag_on):
     assert task.status == "blocked" and task.consecutive_failures == 3
 
 
+
+def test_resume_that_died_before_its_first_step_resumes_the_original_source(conn, flag_on):
+    """Run 1 does work and crashes; run 2 (its resume) dies before recording a step. Run 3 must
+    still resume run 1, never start fresh and re-execute run 1's completed steps."""
+    tid = kb.create_task(conn, title="chain", assignee="w", max_retries=3)
+    _, run1 = _claim(conn, tid, "A")
+    _record_step(conn, tid, run1)
+    _crash(conn, tid)
+    _, run2 = _claim(conn, tid, "B")
+    assert run2["resume_of_run_id"] == run1["id"]
+    _crash(conn, tid)
+    _, run3 = _claim(conn, tid, "C")
+    assert run3["resume_of_run_id"] == run1["id"]
+
+
+def test_fresh_run_without_steps_is_not_resumed(conn, flag_on):
+    """A first run that crashed before any step has nothing to protect: the next run is fresh."""
+    tid = kb.create_task(conn, title="nothing yet", assignee="w", max_retries=3)
+    _claim(conn, tid, "A")
+    _crash(conn, tid)
+    _, run2 = _claim(conn, tid, "B")
+    assert run2["resume_of_run_id"] is None
+
 # ── flag off: identical to today ─────────────────────────────────────────
 
 
