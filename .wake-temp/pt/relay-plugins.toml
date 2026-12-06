@@ -1,0 +1,4 @@
+version = 1
+
+[plugins.policy.defaults]
+allowed = false

@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from datetime import datetime
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -1006,14 +1008,38 @@ def _cmd_block(args: argparse.Namespace) -> int:
         return _bulk_apply(ids, op, ok_msg, lambda tid: f"cannot block {tid}")
 
 
+def _parse_wake_at(raw: Optional[str]) -> Optional[int]:
+    """Normalize one command's absolute/relative deadline before any DB write."""
+    if raw is None:
+        return None
+    try:
+        relative = re.fullmatch(r"\+(\d+)([mhd])", raw)
+        if relative:
+            wake_at = int(time.time()) + int(relative[1]) * {"m": 60, "h": 3600, "d": 86400}[relative[2]]
+        else:
+            stamp = datetime.fromisoformat(raw)
+            if stamp.tzinfo is None or stamp.utcoffset() is None:
+                raise ValueError("missing timezone")
+            wake_at = int(stamp.timestamp())
+        if not 0 <= wake_at <= 253402300799:  # Representable UTC datetime through year 9999.
+            raise ValueError("deadline outside supported range")
+        return wake_at
+    except (ValueError, OverflowError, OSError) as exc:
+        raise ValueError("--wake-at requires ISO8601 with timezone (Z or offset), or +Nm/+Nh/+Nd") from exc
+
+
 def _cmd_schedule(args: argparse.Namespace) -> int:
+    try:
+        wake_at = _parse_wake_at(getattr(args, "wake_at", None))
+    except ValueError as exc:
+        return _err(str(exc))
     reason = _joined_words(args.reason)
     author = _profile_author()
     ids = _bulk_ids(args)
     suffix = f": {reason}" if reason else ""
     with kbc.connect_closing() as conn:
         op = _commented(conn, reason, author, "SCHEDULED", lambda tid: kb.schedule_task(
-            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid)))
+            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid), wake_at=wake_at))
         return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
 
 

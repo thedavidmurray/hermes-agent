@@ -327,6 +327,8 @@ _SPECS = [
         _TASK_ID,
         _arg("reason", nargs="*", help="Reason/timing note (also appended as a comment)"),
         _bulk_ids("schedule"),
+        _arg("--wake-at", help="Wake on the first dispatcher tick at this time: ISO8601 with "
+             "timezone (Z or offset), or +Nm/+Nh/+Nd (e.g. +2h). Omit for manual unblock."),
     ], help="Park one or more tasks in Scheduled (waiting on time, not human input)"),
     _cmd("unblock", [
         _reason("Optional reason/note — recorded as a comment before unblocking. Quote multi-word reasons."),

@@ -1,0 +1,1607 @@
+{
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/annotate_preview_tool.py": [
+1796395560873273971,
+3948,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/ansi_strip.py": [
+1796395560990723805,
+5666,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval.py": [
+1796395561121737596,
+82674,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_ansi_c.py": [
+1796395561198283640,
+5672,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_applescript.py": [
+1796395561321977986,
+16619,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_config_set.py": [
+1796395561444860320,
+2372,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_context.py": [
+1796395561568385414,
+20132,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_detection.py": [
+1796395561694197376,
+125551,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_env_split.py": [
+1796395561816041569,
+3883,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_fetch_exec.py": [
+1796395561947518451,
+13266,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_floors.py": [
+1796395562063986854,
+12342,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_gateway_wait.py": [
+1796395562188194749,
+17386,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_git_options.py": [
+1796395562313292742,
+3937,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_grep_spans.py": [
+1796395562435506233,
+4058,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_hermes_store.py": [
+1796395562515972211,
+1902,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_home_fold.py": [
+1796395562599745281,
+8287,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_human_wait.py": [
+1796395562724390017,
+7507,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_notify_lease.py": [
+1796395562847485688,
+4609,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_parser_budget.py": [
+1796395562970400189,
+13045,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_pipe_launchers.py": [
+1796395563095125051,
+1842,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_prompt.py": [
+1796395563216626322,
+20325,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_provenance.py": [
+1796395563340233251,
+2264,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_quoted_newlines.py": [
+1796395563423669358,
+2313,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_shell_tokens.py": [
+1796395563546291854,
+3641,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_smart.py": [
+1796395563671182469,
+12641,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_variation_selectors.py": [
+1796395563795622993,
+1239,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_windows_hardline.py": [
+1796395563832917896,
+6406,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_wmic.py": [
+1796395563915945747,
+3737,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_wrappers.py": [
+1796395563963549098,
+20876,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/approval_yolo.py": [
+1796395564060256158,
+5304,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/arg_coercion.py": [
+1796395564102205256,
+10105,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/arg_validation.py": [
+1796395564188259903,
+7785,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/async_delegation.py": [
+1796395564269018136,
+90679,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/async_delegation_recovery_hints.py": [
+1796395564310754231,
+3059,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/async_delegation_worker.py": [
+1796395564393915792,
+3659,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/audio_container.py": [
+1796395564436086019,
+2682,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/binary_extensions.py": [
+1796395564520805021,
+3952,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/bot_failure_reasons.py": [
+1796395565153747974,
+7313,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/bot_live_delivery.py": [
+1796395565154358816,
+19491,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/bot_mode_dm.py": [
+1796395565155499834,
+58826,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/bot_mode_dm_chain.py": [
+1796395565156594892,
+5727,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/bot_mode_dm_coordination.py": [
+1796395565157735326,
+13081,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/bot_mode_dm_outcome.py": [
+1796395565158963512,
+2502,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/bot_mode_probe.py": [
+1796395565163978213,
+24723,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/bot_relay.py": [
+1796395565166697755,
+35624,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_cdp_tool.py": [
+1796395565167896440,
+28207,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_dialog_tool.py": [
+1796395565169699342,
+4221,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_harness_dirs.py": [
+1796395565170785942,
+9746,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_launcher.py": [
+1796395565171224365,
+55723,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_launcher_holders.py": [
+1796395565172287007,
+9306,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_lightpanda.py": [
+1796395565180733302,
+15640,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_real_profile_logins.py": [
+1796395565181487980,
+18554,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_session.py": [
+1796395565182389661,
+21158,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_session_cdp.py": [
+1796395565183672722,
+7684,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_session_cloud.py": [
+1796395565184450484,
+12894,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_session_lifecycle.py": [
+1796395565185250704,
+15912,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_session_real_profile.py": [
+1796395565186162093,
+8256,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_session_sandbox.py": [
+1796395565186987356,
+14179,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_supervisor.py": [
+1796395565187709492,
+30023,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_supervisor_capture.py": [
+1796395565195799032,
+8210,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_supervisor_dialogs.py": [
+1796395565197830938,
+15371,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_supervisor_frames.py": [
+1796395565200467812,
+8335,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_tool.py": [
+1796395565202116045,
+577,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_tool_install.py": [
+1796395565203232729,
+487,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_url_policy.py": [
+1796395565204010616,
+9859,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_use_cli.py": [
+1796395565204559457,
+56427,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_use_shot.py": [
+1796395565225785907,
+8427,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_vault_context.py": [
+1796395565226575002,
+3371,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_vault_preview.py": [
+1796395565227065634,
+4991,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/browser_vault_tool.py": [
+1796395565227417848,
+40012,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/budget_config.py": [
+1796395565228333945,
+5663,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/checkpoint_maintenance.py": [
+1796395565228638200,
+25174,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/checkpoint_manager.py": [
+1796395565230271058,
+78463,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/checkpoint_manager_profile_rename.py": [
+1796395565231352241,
+5602,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/checkpoint_pruning.py": [
+1796395565233722361,
+5989,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/checkpoint_refs.py": [
+1796395565234315245,
+1175,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/checkpoint_undo_hint.py": [
+1796395565234986672,
+8940,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/clarify_batch.py": [
+1796395565235561764,
+1947,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/clarify_gateway.py": [
+1796395565235956104,
+13842,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/clarify_tool.py": [
+1796395565236390652,
+11037,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/close_terminal_tool.py": [
+1796395565239483824,
+2072,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/code_execution_env.py": [
+1796395565240104625,
+16407,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/code_execution_lifecycle.py": [
+1796395565241094140,
+8422,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/code_execution_rpc.py": [
+1796395565244309606,
+12615,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/code_execution_tool.py": [
+1796395565245065117,
+50722,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/code_kernel.py": [
+1796395565245736294,
+51203,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/code_kernel_remote.py": [
+1796395565256971174,
+22738,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/computer_use/tool.py": [
+1796395565265883060,
+61687,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/computer_use_tool.py": [
+1796395565266281983,
+914,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/connectors/tool.py": [
+1796395565299572658,
+8794,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/credential_files.py": [
+1796395565300322169,
+20996,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/cronjob_tools.py": [
+1796395565301056264,
+68676,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/daemon_pool.py": [
+1796395565301684982,
+2781,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/debug_helpers.py": [
+1796395565302664997,
+2187,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool.py": [
+1796395565303467384,
+58541,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_auto_resume.py": [
+1796395565303689262,
+42938,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_child_run.py": [
+1796395565304639193,
+74594,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_config.py": [
+1796395565305625417,
+41975,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_continue.py": [
+1796395565306089299,
+14285,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_dispatch.py": [
+1796395565306943145,
+33403,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_prefix_gate.py": [
+1796395565307787075,
+3800,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_progress.py": [
+1796395565308009203,
+25564,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_registry.py": [
+1796395565309923482,
+19178,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_results.py": [
+1796395565311232961,
+23441,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_resumable.py": [
+1796395565312261018,
+42422,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_routes.py": [
+1796395565313277617,
+20348,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_sessions.py": [
+1796395565314094338,
+4675,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_tasks.py": [
+1796395565314643596,
+8343,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_toolsets.py": [
+1796395565315092395,
+5882,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegate_tool_tuning.py": [
+1796395565315511609,
+4135,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegation_live_log.py": [
+1796395565316957632,
+15231,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegation_output_schema.py": [
+1796395565317527182,
+5443,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/delegation_redaction.py": [
+1796395565317967689,
+9017,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/desktop_ui.py": [
+1796395565318497655,
+3583,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/discord_tool.py": [
+1796395565318832827,
+32203,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/drive_preview_tool.py": [
+1796395565319383210,
+7289,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/env_passthrough.py": [
+1796395565319918093,
+9756,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/env_probe.py": [
+1796395565320916567,
+10928,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/escape_drift_autocorrect.py": [
+1796395565338641754,
+7779,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/fal_common.py": [
+1796395565338979009,
+13743,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/feishu_doc_tool.py": [
+1796395565339826022,
+2621,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/feishu_drive_tool.py": [
+1796395565340792579,
+7709,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/feishu_lark.py": [
+1796395565341566632,
+3248,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_operations.py": [
+1796395565343433286,
+95664,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_operations_common.py": [
+1796395565343954168,
+13433,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_operations_lint.py": [
+1796395565344126796,
+20543,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_operations_native.py": [
+1796395565344923058,
+4406,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_operations_search.py": [
+1796395565345505651,
+76388,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_state.py": [
+1796395565345953449,
+10558,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_tools.py": [
+1796395565346439623,
+74606,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_tools_paths.py": [
+1796395565346643501,
+19981,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_tools_read_tracking.py": [
+1796395565346910214,
+23325,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/file_tools_write_guards.py": [
+1796395565347327137,
+34174,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/focus_pane_tool.py": [
+1796395565347793310,
+1632,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/fuzzy_match.py": [
+1796395565349036079,
+40051,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/hook_output_spill.py": [
+1796395565350399225,
+4894,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/hosted_tool_policy.py": [
+1796395565350846565,
+6530,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/human_input_hooks.py": [
+1796395565351365323,
+3106,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/image_generation_catalog.py": [
+1796395565351527492,
+19998,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/image_generation_managed.py": [
+1796395565352320880,
+4420,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/image_generation_tool.py": [
+1796395565352550300,
+52271,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/image_source.py": [
+1796395565352812887,
+19117,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/interpreter_shutdown.py": [
+1796395565353755152,
+1225,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/interrupt.py": [
+1796395565355239049,
+5127,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/kanban_tools.py": [
+1796395565355802516,
+69253,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/kanban_tools_schemas.py": [
+1796395565356461985,
+23807,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/kanban_toolset_context.py": [
+1796395565357367123,
+1013,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/lazy_deps.py": [
+1796395565360541672,
+1053,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/managed_gateway_auth.py": [
+1796395565361184723,
+2840,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/managed_gateway_identity.py": [
+1796395565361651439,
+5078,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/managed_tool_gateway.py": [
+1796395565362253031,
+8441,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_dashboard_oauth.py": [
+1796395565362684704,
+8964,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_elicitation_form.py": [
+1796395565363095919,
+14623,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_liveness.py": [
+1796395565363578885,
+9735,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_oauth.py": [
+1796395565364175227,
+68063,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_oauth_device.py": [
+1796395565364671943,
+11983,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_oauth_manager.py": [
+1796395565365430871,
+27959,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_oauth_provider.py": [
+1796395565365910545,
+35457,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_schema_cache.py": [
+1796395565366499388,
+4501,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_agent.py": [
+1796395565367113897,
+26575,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_common.py": [
+1796395565367826991,
+8136,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_config.py": [
+1796395565368101037,
+40362,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_content.py": [
+1796395565368542294,
+18241,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_costs.py": [
+1796395565369296972,
+10870,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_discovery.py": [
+1796395565369688603,
+50569,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_errors.py": [
+1796395565369905023,
+29580,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_events.py": [
+1796395565370451156,
+25243,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_handlers.py": [
+1796395565370859163,
+61574,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_health.py": [
+1796395565371337086,
+14966,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_lifecycle.py": [
+1796395565371604382,
+22992,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_loop.py": [
+1796395565372302435,
+11824,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_node_abi.py": [
+1796395565375913990,
+4546,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_registration.py": [
+1796395565376214703,
+37089,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_sampling.py": [
+1796395565376474832,
+23438,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_schema.py": [
+1796395565376854087,
+19025,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_scope.py": [
+1796395565378797117,
+5393,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_server_run.py": [
+1796395565379297666,
+34851,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/mcp_tool_transport.py": [
+1796395565379626796,
+48307,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/memory_tool.py": [
+1796395565379864800,
+26158,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/memory_tool_store.py": [
+1796395565380516685,
+44825,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/microsoft_graph_auth.py": [
+1796395565381407449,
+7434,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/microsoft_graph_client.py": [
+1796395565382443631,
+9990,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/neutts_synth.py": [
+1796395565390036330,
+3225,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/open_preview_tool.py": [
+1796395565390970719,
+3269,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/osv_check.py": [
+1796395565391420268,
+10593,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/patch_parser.py": [
+1796395565391770773,
+27066,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/path_security.py": [
+1796395565392416742,
+1159,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/plugin_guard.py": [
+1796395565392747205,
+26259,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/plugin_guard_context.py": [
+1796395565393319047,
+48555,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/preview_tool.py": [
+1796395565393776971,
+3048,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry.py": [
+1796395565394385688,
+148477,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_access.py": [
+1796395565394993198,
+2899,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_awaiting.py": [
+1796395565396072422,
+5996,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_checkpoint.py": [
+1796395565396680848,
+9934,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_env_log.py": [
+1796395565398257456,
+5116,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_env_scope.py": [
+1796395565398850090,
+2426,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_handoff.py": [
+1796395565399418223,
+2896,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_notifications.py": [
+1796395565399892731,
+30553,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_output_log.py": [
+1796395565400674118,
+5849,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_ownership.py": [
+1796395565401099707,
+5950,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_results.py": [
+1796395565401706258,
+5229,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_stdin.py": [
+1796395565467646223,
+2736,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_termination.py": [
+1796395565468111022,
+8784,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_wait.py": [
+1796395565469327666,
+1164,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_wait_policy.py": [
+1796395565470564893,
+9948,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/process_registry_wsl.py": [
+1796395565472059457,
+1183,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/project_tools.py": [
+1796395565476834155,
+8196,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/pty_query_responder.py": [
+1796395565478535889,
+4709,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/react_to_message_tool.py": [
+1796395565479798992,
+5607,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/read_extract.py": [
+1796395565480589629,
+28668,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/read_preview_tool.py": [
+1796395565483030375,
+1261,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/read_terminal_tool.py": [
+1796395565485173741,
+3036,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/read_window_tool.py": [
+1796395565486350884,
+1735,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/schema_sanitizer.py": [
+1796395565487246606,
+22210,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/self_repo_guard.py": [
+1796395565487902907,
+26152,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/session_search_tool.py": [
+1796395565488538251,
+52967,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/set_theme_tool.py": [
+1796395565490225026,
+4529,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/setup_beat_tool.py": [
+1796395565494061918,
+10864,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/shell_heredoc.py": [
+1796395565494984432,
+13823,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_ledger.py": [
+1796395565495381688,
+28847,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_linter.py": [
+1796395565497022213,
+11370,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_lock.py": [
+1796395565498085229,
+21897,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_manager_batch.py": [
+1796395565499525710,
+17516,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_manager_guards.py": [
+1796395565500319889,
+14167,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_manager_scan.py": [
+1796395565500833813,
+5306,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_manager_tool.py": [
+1796395565501251486,
+48872,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_provenance.py": [
+1796395565502083790,
+1885,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skill_usage.py": [
+1796395565502274085,
+40005,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skillevaluator_scan.py": [
+1796395565503329476,
+6845,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_ast_audit.py": [
+1796395565503774858,
+4132,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_guard.py": [
+1796395565504228240,
+75522,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_guard_credentials.py": [
+1796395565504653455,
+6280,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub.py": [
+1796395565504764915,
+21985,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub_clawhub.py": [
+1796395565504978418,
+28506,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub_github.py": [
+1796395565505235797,
+34010,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub_install.py": [
+1796395565505427591,
+18228,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub_models.py": [
+1796395565505975767,
+15502,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub_official.py": [
+1796395565506323605,
+20680,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub_search.py": [
+1796395565508959229,
+12786,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub_skillssh.py": [
+1796395565509115981,
+18706,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_hub_sources.py": [
+1796395565509454320,
+20795,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_sync.py": [
+1796395565509798408,
+23404,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_sync_bundled_ops.py": [
+1796395565510598629,
+14462,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_sync_optional.py": [
+1796395565511074136,
+11373,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_tool.py": [
+1796395565511241805,
+43697,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_tool_dedup.py": [
+1796395565512187986,
+2812,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_tool_plugin.py": [
+1796395565512668535,
+8561,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/skills_tool_setup.py": [
+1796395565513105500,
+7350,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/slash_confirm.py": [
+1796395565514039681,
+3856,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/spill_safety.py": [
+1796395565514505689,
+4501,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/stt_lease.py": [
+1796395565516157380,
+4763,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/subagent_worktree.py": [
+1796395565516804515,
+13528,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_hints.py": [
+1796395565517374982,
+9478,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_scope.py": [
+1796395565517734613,
+15827,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool.py": [
+1796395565518130911,
+93747,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_backends.py": [
+1796395565518330122,
+23197,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_background.py": [
+1796395565518843588,
+16329,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_config.py": [
+1796395565519396346,
+13964,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_guards.py": [
+1796395565519554974,
+33741,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_lifecycle.py": [
+1796395565519757394,
+16928,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_macos_open.py": [
+1796395565520499363,
+8266,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_result.py": [
+1796395565520809410,
+15780,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_sudo.py": [
+1796395565520954495,
+25636,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/terminal_tool_sudo_askpass.py": [
+1796395565521139373,
+19110,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/thread_context.py": [
+1796395565521809175,
+5084,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/threat_patterns.py": [
+1796395565521937302,
+18268,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tip_tool.py": [
+1796395565522649979,
+3235,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/todo_tool.py": [
+1796395565523007777,
+15371,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tool_backend_helpers.py": [
+1796395565524743803,
+12986,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tool_labels.py": [
+1796395565525236394,
+6165,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tool_output_limits.py": [
+1796395565525799944,
+2710,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tool_output_truncate.py": [
+1796395565526445579,
+1448,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tool_result_storage.py": [
+1796395565526638082,
+27589,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tool_search.py": [
+1796395565527272175,
+32670,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tool_search_catalog.py": [
+1796395565527763599,
+16078,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tool_search_validation.py": [
+1796395565528201773,
+14151,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tour_presets.py": [
+1796395565528942409,
+448,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tour_tool.py": [
+1796395565529370082,
+7596,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_audio.py": [
+1796395565529785630,
+14442,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_chunking.py": [
+1796395565530200803,
+8387,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_cloud.py": [
+1796395565530404514,
+26694,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_command.py": [
+1796395565531056816,
+15868,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_common.py": [
+1796395565531619491,
+6048,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_local.py": [
+1796395565531759785,
+17713,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_streaming.py": [
+1796395565532493880,
+23151,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_tools.py": [
+1796395565532794676,
+32125,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/transcription_whisper_cpp.py": [
+1796395565533939860,
+3375,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_command_provider.py": [
+1796395565534540119,
+20367,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_elevenlabs_voices.py": [
+1796395565535899057,
+7741,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_streaming.py": [
+1796395565536113893,
+25496,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_text_normalize.py": [
+1796395565536618401,
+15185,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_tool.py": [
+1796395565536771362,
+36815,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_tool_delivery.py": [
+1796395565536979865,
+19944,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_tool_lifecycle.py": [
+1796395565537579832,
+10321,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_tool_local.py": [
+1796395565537966130,
+9545,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_tool_openai.py": [
+1796395565538359052,
+11033,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_tool_plugins.py": [
+1796395565539067188,
+6661,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_tool_providers.py": [
+1796395565539202982,
+31017,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/tts_tool_speaker.py": [
+1796395565539495445,
+19515,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/url_safety.py": [
+1796395565540044412,
+32234,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/video_generation_tool.py": [
+1796395565542000442,
+17140,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/vision_tools.py": [
+1796395565542823537,
+59935,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/vision_tools_history_budget.py": [
+1796395565543878428,
+8064,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/vision_tools_image_prep.py": [
+1796395565544216475,
+16600,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/voice_client_config.py": [
+1796395565544801776,
+12918,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/voice_live.py": [
+1796395565545221241,
+9332,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/voice_mode.py": [
+1796395565545439952,
+71099,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/voice_mode_transcript.py": [
+1796395565545949210,
+5527,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/wake_word.py": [
+1796395565546093337,
+41651,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/wake_word_engines.py": [
+1796395565546556511,
+12383,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/web_result_cache.py": [
+1796395565549253135,
+14485,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/web_tools.py": [
+1796395565549669808,
+30199,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/web_tools_extract.py": [
+1796395565550119857,
+16202,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/web_tools_rescue.py": [
+1796395565550746283,
+7517,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/web_tools_truncate.py": [
+1796395565551163331,
+10178,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/website_policy.py": [
+1796395565551591213,
+8834,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/working_diff.py": [
+1796395565552043886,
+6204,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/write_approval.py": [
+1796395565552181889,
+19128,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/x_search_tool.py": [
+1796395565554182169,
+14956,
+true
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/xai_http.py": [
+1796395565554628051,
+10589,
+false
+],
+"/Volumes/MacOffload/dev/t_c03da2d4-wake-at/tools/xai_video_tools.py": [
+1796395565555051391,
+4505,
+true
+]
+}

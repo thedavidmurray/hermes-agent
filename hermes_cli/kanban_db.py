@@ -620,6 +620,7 @@ class Task:
     last_failure_error: Optional[str] = None
     max_runtime_seconds: Optional[int] = None
     last_heartbeat_at: Optional[int] = None
+    wake_at: Optional[int] = None  # Scheduled UTC epoch seconds; NULL = manual wake.
     current_run_id: Optional[int] = None
     workflow_template_id: Optional[str] = None
     current_step_key: Optional[str] = None
@@ -669,7 +670,7 @@ _TASK_EPOCH_COLUMNS = ("created_at", "started_at", "completed_at", "claim_expire
 _TASK_OPTIONAL_COLUMNS = (
     "branch_name", "project_id", "tenant", "result", "idempotency_key", "worker_pid",
     "max_runtime_seconds", "current_run_id", "workflow_template_id",
-    "current_step_key", "max_retries", "session_id", "completion_contract",
+    "current_step_key", "max_retries", "session_id", "completion_contract", "wake_at",
 )
 # Text columns where "" is stored/read as "not set".
 _TASK_EMPTY_IS_NULL_COLUMNS = (
@@ -874,7 +875,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- ``blocked`` so a cron can't spin it forever. Reset to 0 only on a
     -- successful completion — NOT on unblock (resetting on unblock is exactly
     -- the amnesia that let the loop run unbounded).
-    block_recurrences    INTEGER NOT NULL DEFAULT 0
+    block_recurrences    INTEGER NOT NULL DEFAULT 0,
+    -- NULL preserves legacy/manual schedules; only scheduled rows are swept.
+    wake_at              INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS task_links (
@@ -3559,43 +3562,71 @@ def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
     when that is where it left off), closing any leaked run first."""
     now = int(time.time())
     with write_txn(conn):
-        resume_status = (
-            _resume_status_from_events(conn, task_id)
-            if _task_status(conn, task_id) == "blocked"
-            else "ready"
-        )
-        _reclaim_dangling_run(
-            conn, task_id, statuses=("blocked", "scheduled"), now=now,
-            note="invariant recovery on unblock",
-        )
-        # Re-gate on parent completion before restoring the source phase.
-        landing_status = _landing_status_after_parents(conn, task_id)
-        new_status = (
-            "review"
-            if landing_status == "ready" and resume_status == "review"
-            else landing_status
-        )
-        # ``block_kind``/``block_recurrences`` deliberately survive the unblock:
-        # resetting them is the amnesia that let cron-unblock <-> re-block loop
-        # unbounded; only complete_task clears them. ``consecutive_failures``
-        # (the dispatcher's spawn/crash counter) IS reset — a deliberate unblock
-        # is a fresh start for the retry budget.
-        cur = conn.execute(
-            "UPDATE tasks SET status = ?, current_run_id = NULL, "
-            "consecutive_failures = 0, last_failure_error = NULL "
-            "WHERE id = ? AND status IN ('blocked', 'scheduled')", (new_status, task_id),
-        )
-        if cur.rowcount != 1:
-            return False
-        _append_event(
-            conn, task_id, "unblocked",
-            (
-                {"status": new_status, "resume_status": resume_status}
-                if new_status != "ready" or resume_status != "ready"
-                else None
-            ),
-        )
-        return True
+        return _unblock_task_in_txn(conn, task_id, now=now)
+
+
+def _unblock_task_in_txn(conn: sqlite3.Connection, task_id: str, *, now: int) -> bool:
+    """Shared transition; caller holds the write transaction."""
+    resume_status = (
+        _resume_status_from_events(conn, task_id)
+        if _task_status(conn, task_id) == "blocked"
+        else "ready"
+    )
+    _reclaim_dangling_run(
+        conn, task_id, statuses=("blocked", "scheduled"), now=now,
+        note="invariant recovery on unblock",
+    )
+    # Re-gate on parent completion before restoring the source phase.
+    landing_status = _landing_status_after_parents(conn, task_id)
+    new_status = (
+        "review"
+        if landing_status == "ready" and resume_status == "review"
+        else landing_status
+    )
+    # ``block_kind``/``block_recurrences`` deliberately survive the unblock:
+    # resetting them is the amnesia that let cron-unblock <-> re-block loop
+    # unbounded; only complete_task clears them. ``consecutive_failures``
+    # (the dispatcher's spawn/crash counter) IS reset — a deliberate unblock
+    # is a fresh start for the retry budget.
+    cur = conn.execute(
+        "UPDATE tasks SET status = ?, current_run_id = NULL, "
+        "consecutive_failures = 0, last_failure_error = NULL, wake_at = NULL "
+        "WHERE id = ? AND status IN ('blocked', 'scheduled')", (new_status, task_id),
+    )
+    if cur.rowcount != 1:
+        return False
+    _append_event(
+        conn, task_id, "unblocked",
+        (
+            {"status": new_status, "resume_status": resume_status}
+            if new_status != "ready" or resume_status != "ready"
+            else None
+        ),
+    )
+    return True
+
+
+def wake_due_tasks(conn: sqlite3.Connection, *, now: Optional[int] = None) -> list[str]:
+    """Atomically re-gate due schedules; legacy NULL deadlines remain untouched.
+
+    Selection, unblock and audit event share one IMMEDIATE transaction so a
+    concurrent manual unblock/reschedule cannot wake a new deadline or emit twice.
+    """
+    now = int(time.time()) if now is None else now
+    woken: list[str] = []
+    with write_txn(conn):
+        rows = conn.execute(
+            "SELECT id, wake_at FROM tasks WHERE status = 'scheduled' "
+            "AND wake_at IS NOT NULL AND wake_at <= ? ORDER BY wake_at, id", (now,),
+        ).fetchall()
+        for row in rows:
+            task_id = row["id"]
+            if _unblock_task_in_txn(conn, task_id, now=now):
+                _append_event(conn, task_id, "woken", {
+                    "wake_at": row["wake_at"], "status": _task_status(conn, task_id),
+                })
+                woken.append(task_id)
+    return woken
 
 
 def reopen_review_task(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -3865,14 +3896,20 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
 def schedule_task(
     conn: sqlite3.Connection, task_id: str, *, reason: Optional[str] = None,
     expected_run_id: Optional[int] = None,
+    wake_at: Optional[int] = None,
 ) -> bool:
-    """Park in ``scheduled`` (waiting on time, not a human; not dispatchable)
-    until ``unblock_task`` re-gates it."""
+    """Park until a manual unblock or the first dispatcher tick at ``wake_at``.
+
+    ``wake_at`` is UTC epoch seconds; NULL leaves existing manual schedules inert.
+    """
+    if wake_at is not None and (type(wake_at) is not int or not 0 <= wake_at < 2**63):
+        raise ValueError("wake_at must be a nonnegative SQLite integer epoch or None")
     with write_txn(conn):
-        params: list[Any] = [task_id]
+        params: list[Any] = [wake_at, task_id]
         sql = """
             UPDATE tasks
                SET status       = 'scheduled',
+                   wake_at      = ?,
                    claim_lock   = NULL,
                    claim_expires= NULL,
                    worker_pid   = NULL
@@ -3887,7 +3924,10 @@ def schedule_task(
         run_id = _end_or_synthesize_run(
             conn, task_id, outcome="scheduled", status="scheduled", summary=reason, synthesize=bool(reason),
         )
-        _append_event(conn, task_id, "scheduled", {"reason": reason}, run_id=run_id)
+        payload: dict[str, Any] = {"reason": reason}
+        if wake_at is not None:
+            payload["wake_at"] = wake_at
+        _append_event(conn, task_id, "scheduled", payload, run_id=run_id)
         return True
 
 
