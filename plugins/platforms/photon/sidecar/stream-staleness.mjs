@@ -28,9 +28,11 @@ import { randomUUID } from "node:crypto";
 // gRPC NOT_FOUND is code 5; SDKs also surface it as "not found" / "NotFound"
 // message text. Anything not clearly not-found is inconclusive.
 const NOT_FOUND_RE = /not[\s_-]?found/i;
-/** Return a unique message id accepted by Spectrum's message-id parser. */
+/** Unique, absent Spectrum message resource ID (not a bare Apple UUID). */
 export function createProbeMessageId() {
-  return randomUUID();
+  // Shared-pool Photon expects its resource namespace before the UUID;
+  // a bare UUID gets INVALID_ARGUMENT instead of the desired NOT_FOUND.
+  return `spc-msg-${randomUUID()}`;
 }
 
 /**

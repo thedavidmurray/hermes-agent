@@ -69,7 +69,8 @@ def test_probe_message_id_is_guid_shaped_and_unique() -> None:
         process.stdout.write(JSON.stringify({ first, second }));
         """
     )
-    guid_re = r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    # Spectrum shared-pool message resource IDs are NOT bare Apple UUIDs.
+    guid_re = r"^spc-msg-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     assert re.fullmatch(guid_re, out["first"])
     assert re.fullmatch(guid_re, out["second"])
     assert out["first"] != out["second"]
@@ -88,16 +89,48 @@ def test_probe_rejection_classification_is_strict() -> None:
           deadline: classifyProbeRejection({ code: 4, message: "4 DEADLINE_EXCEEDED" }),
           generic: classifyProbeRejection(new Error("socket hang up")),
           weird: classifyProbeRejection("string error"),
+          // Local validators can also carry grpcCode=3; never bless them.
+          localValidation: (() => {
+            try {
+              throw Object.assign(new Error("addresses[0] invalid"), {
+                name: "ValidationError", code: "internalError", grpcCode: 3,
+              });
+            } catch (err) { return classifyProbeRejection(err); }
+          })(),
+          // Retain the exact observed server error as inconclusive too:
+          // option A changes only the ID, not classifier semantics.
+          serverGuidValidation: classifyProbeRejection({
+            name: "ValidationError", code: "internalError", grpcCode: 3,
+            message: "[spectrum-imessage] Expected message resource GUID",
+          }),
+          connectionError: classifyProbeRejection({
+            name: "ConnectionError", code: "internalError", grpcCode: 14,
+            message: "connect ECONNREFUSED 127.0.0.1:1",
+          }),
+          timeout: classifyProbeRejection(Object.assign(new Error("probe timed out"), {
+            name: "TimeoutError",
+          })),
+          auth: classifyProbeRejection({
+            name: "AuthenticationError", grpcCode: 16,
+            message: "UNAUTHENTICATED: invalid token",
+          }),
+          tracedNotFound: classifyProbeRejection({
+            name: "NotFoundError", code: "internalError", grpcCode: 5,
+            message: "[spectrum-imessage] Resource not found",
+          }),
         };
         process.stdout.write(JSON.stringify(results));
         """
     )
     # Completed round-trips (server said not-found for our synthetic id).
-    for name in ("notFoundCode", "notFoundText", "sdkNotFound"):
+    for name in ("notFoundCode", "notFoundText", "sdkNotFound", "tracedNotFound"):
         assert out[name]["alive"] is True, name
         assert out[name]["inconclusive"] is False, name
     # Everything else: not alive AND explicitly inconclusive.
-    for name in ("unavailable", "deadline", "generic", "weird"):
+    for name in (
+        "unavailable", "deadline", "generic", "weird", "localValidation",
+        "serverGuidValidation", "connectionError", "timeout", "auth",
+    ):
         assert out[name]["alive"] is False, name
         assert out[name]["inconclusive"] is True, name
 
