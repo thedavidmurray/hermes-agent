@@ -356,6 +356,11 @@ def _cmd_telemetry(args: argparse.Namespace) -> int:
 
 
 def _install_sidecar() -> int:
+    from .sidecar_paths import sidecar_install_protected, protected_sidecar_install_message
+
+    if sidecar_install_protected(_sidecar_dir()):
+        print(protected_sidecar_install_message(_sidecar_dir()), file=sys.stderr)
+        return 1
     import pm
 
     if _is_in_sealed_bundle(_sidecar_dir()):  # npm or its error log there would break the app's code seal

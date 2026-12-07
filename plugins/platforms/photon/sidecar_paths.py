@@ -21,6 +21,73 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 SOURCE_SIDECAR_DIR = Path(__file__).parent / "sidecar"
+# Shared by independently imported profile adapters. Never rebuild this live tree.
+_PROTECTED_SIDECAR_DIR = Path("/Users/djm/.hermes/hermes-agent/plugins/platforms/photon/sidecar")
+
+
+def sidecar_install_protected(sidecar_dir: Path) -> bool:
+    """Exclude the shared live root and aliases (including redirected node_modules).
+
+    This is an operational install exclusion, not hostile inode/race containment.
+    No probes, lockfiles, package-manager provisioning or npm may precede it.
+    """
+    try:
+        protected = _PROTECTED_SIDECAR_DIR.resolve()
+        return any(path == protected or protected in path.parents for path in (
+            Path(sidecar_dir).resolve(), (Path(sidecar_dir) / "node_modules").resolve()))
+    except (OSError, RuntimeError):
+        return True  # unknown destination is not permission to rebuild dependencies
+
+
+def protected_sidecar_install_message(sidecar_dir: Path) -> str:
+    return (
+        f"Photon dependency installation is disabled for shared live dependencies at "
+        f"{sidecar_dir / 'node_modules'}. Existing files were left intact. "
+        "Prepare and verify a separate versioned sidecar directory, then pin "
+        "PHOTON_SIDECAR_DIR for a future process to that directory. Do not run npm "
+        "ci/install in the live checkout or replace dependencies beneath running sidecars.")
+
+
+def _runtime_export(value):
+    """Select the root ESM export's supported runtime conditions, in Node order."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        if "." in value:
+            return _runtime_export(value["."])
+        for condition, target in value.items():
+            if condition in {"node", "import", "default"}:
+                return _runtime_export(target)
+    return None  # arrays / unknown conditions fail closed rather than guess
+
+
+def sidecar_dependencies_ready(sidecar_dir: Path) -> bool:
+    """Structural readiness, not complete transitive importability or /healthz.
+
+    npm creates package directories before their contents; require both SDKs'
+    manifests and actual declared JS entrypoints, never a guessed root index.js.
+    """
+    for name in ("spectrum-ts", "@spectrum-ts/imessage"):
+        package = sidecar_dir / "node_modules" / name
+        try:
+            manifest = json.loads((package / "package.json").read_text(encoding="utf-8-sig"))
+            if not isinstance(manifest, dict) or manifest.get("name") != name:
+                return False
+            entry = (_runtime_export(manifest["exports"]) if "exports" in manifest
+                     else manifest.get("main"))
+            if not isinstance(entry, str) or not entry or Path(entry).is_absolute():
+                return False
+            target = (package / entry).resolve()
+            if package.resolve() not in target.parents or target.suffix not in {".js", ".mjs", ".cjs"}:
+                return False
+            if not target.is_file():
+                return False
+            with target.open("rb") as handle:
+                if not handle.read(1):
+                    return False
+        except (OSError, ValueError, RuntimeError):
+            return False
+    return True
 # Files that define the sidecar; node_modules is deliberately absent (baked on managed
 # images or installed by npm in the mirror). .npmrc rides along so a fresh resolve in
 # the mirror (the `npm install` fallback when `npm ci` refuses a drifted lockfile) keeps
@@ -70,7 +137,7 @@ def sealed_bundle_deps_missing(sidecar_dir: Path) -> str:
 def dir_writable(path: Path) -> bool:
     """True when we can create files in ``path`` (probe, not stat — stat lies on root-squash
     / read-only bind mounts)."""
-    if _is_in_sealed_bundle(path):
+    if sidecar_install_protected(path) or _is_in_sealed_bundle(path):
         return False
     probe = path / ".hermes-write-probe"
     try:
@@ -102,13 +169,17 @@ def resolve_sidecar_dir(source_dir: Optional[Path] = None) -> Path:
     override = os.getenv("PHOTON_SIDECAR_DIR")
     if override:
         return Path(override)
+    if sidecar_install_protected(source):
+        return source  # read-only resolution: never probe or mirror the shared live tree
     if _dir_writable(source):
         return source
     # Read-only tree with baked, current deps: run in place (the sidecar never writes there).
-    if (source / "node_modules").exists() and not _lock_newer_than_install(source):
+    if sidecar_dependencies_ready(source) and not _lock_newer_than_install(source):
         return source
     from hermes_constants import get_hermes_home, mkdir_under_hermes_home
     mirror = get_hermes_home() / "photon" / "sidecar"
+    if sidecar_install_protected(mirror):
+        return source  # a redirected profile home must not publish into the live tree
     try:
         mkdir_under_hermes_home(mirror)  # a dead profile home falls back like a read-only one
         for name in _MIRROR_FILES:

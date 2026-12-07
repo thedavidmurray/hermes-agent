@@ -24,6 +24,7 @@ from gateway.config import PlatformConfig
 from plugins.platforms.photon import adapter as photon_adapter
 from plugins.platforms.photon import sidecar_paths
 from plugins.platforms.photon.adapter import PhotonAdapter
+from tests.plugins.platforms.photon.dependency_fixtures import seed_ready_dependencies
 
 
 @pytest.fixture()
@@ -176,9 +177,8 @@ def _patch_spawn(
 ) -> None:
     """Stub everything _start_sidecar touches before the healthz loop."""
     sidecar_dir = tmp_path / "sidecar"
-    # sidecar_deps_installed() checks the dependency's own directory, not just
-    # node_modules/ (9cf2046081) — mirror a real completed install.
-    (sidecar_dir / "node_modules" / "spectrum-ts").mkdir(parents=True)
+    # Readiness requires both SDK manifests and their declared runtime files.
+    seed_ready_dependencies(sidecar_dir)
     monkeypatch.setattr(sidecar_paths, "_SIDECAR_DIR", sidecar_dir)
     monkeypatch.setattr(photon_adapter, "_sidecar_deps_stale", lambda: False)
 

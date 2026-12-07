@@ -14,14 +14,16 @@ from pathlib import Path
 import pytest
 
 from plugins.platforms.photon import sidecar_paths
+from tests.plugins.platforms.photon.dependency_fixtures import seed_ready_dependencies
 
 
 def _seed_source(source: Path, *, with_node_modules: bool = False) -> None:
     source.mkdir(parents=True, exist_ok=True)
     for name in sidecar_paths._MIRROR_FILES:
-        (source / name).write_text(f"// {name}\n", encoding="utf-8")
+        contents = "{}\n" if name.endswith(".json") else f"// {name}\n"
+        (source / name).write_text(contents, encoding="utf-8")
     if with_node_modules:
-        (source / "node_modules").mkdir()
+        seed_ready_dependencies(source)
         (source / "node_modules" / ".package-lock.json").write_text(
             "{}", encoding="utf-8"
         )
@@ -218,7 +220,6 @@ def test_sealed_bundle_with_baked_deps_runs_in_place_without_creating_lock(tmp_p
     bundle = tmp_path / "Hermes.app" / "Contents" / "Resources" / "agent-payload" / "hermes-agent"
     source = bundle / "plugins" / "platforms" / "photon" / "sidecar"
     _seed_source(source, with_node_modules=True)
-    (source / "node_modules" / "spectrum-ts").mkdir()
     os.utime(source / "package-lock.json", (1000.0, 1000.0))
     os.utime(source / "node_modules" / ".package-lock.json", (2000.0, 2000.0))
     (bundle / "install-stamp.json").write_text(
@@ -260,8 +261,6 @@ def _sealed_bundle_sidecar(tmp_path, *, baked: bool) -> tuple[Path, Path]:
     bundle = tmp_path / "Hermes.app" / "Contents" / "Resources" / "agent-payload" / "hermes-agent"
     source = bundle / "plugins" / "platforms" / "photon" / "sidecar"
     _seed_source(source, with_node_modules=baked)
-    if baked:
-        (source / "node_modules" / "spectrum-ts").mkdir()
     (bundle / "install-stamp.json").write_text(
         json.dumps({"payload": "bundled", "distribution": "desktop-app"}), encoding="utf-8",
     )

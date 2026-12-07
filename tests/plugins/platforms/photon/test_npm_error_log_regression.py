@@ -22,6 +22,7 @@ import pytest
 from plugins.platforms.photon import adapter as adapter_mod
 from plugins.platforms.photon import cli as cli_mod
 from plugins.platforms.photon import sidecar_paths
+from tests.plugins.platforms.photon.dependency_fixtures import seed_ready_dependencies
 
 _NODE_ON_PATH = __import__("shutil").which("node") is not None
 _requires_node = pytest.mark.skipif(
@@ -198,8 +199,8 @@ def test_regression_stale_log_not_surfaced_after_successful_reinstall(
     assert not error_log.exists(), "Success must clear the stale error log"
 
     # Now check_requirements() must not mention the old error
-    # Create spectrum-ts inside node_modules/ — the content check requires it.
-    (tmp_path / "node_modules" / "spectrum-ts").mkdir(parents=True)
+    # The content check requires both SDKs' manifests and declared runtime files.
+    seed_ready_dependencies(tmp_path)
     monkeypatch.setattr(adapter_mod, "HTTPX_AVAILABLE", True)
     monkeypatch.setattr(adapter_mod, "find_node_executable", lambda _name: "/pm/node")
     monkeypatch.setattr(sidecar_paths, "_SIDECAR_DIR", tmp_path)

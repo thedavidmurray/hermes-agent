@@ -22,6 +22,7 @@ from gateway.config import PlatformConfig
 from plugins.platforms.photon import adapter as photon_adapter
 from plugins.platforms.photon import sidecar_paths
 from plugins.platforms.photon.adapter import PhotonAdapter
+from tests.plugins.platforms.photon.dependency_fixtures import seed_ready_dependencies
 from tests.waiting import async_wait_until
 
 
@@ -94,7 +95,7 @@ async def test_start_sidecar_spawns_with_stdin_pipe(
         pass
 
     monkeypatch.setattr(adapter, "_reap_stale_sidecar", _no_reap)
-    (tmp_path / "node_modules" / "spectrum-ts").mkdir(parents=True)
+    seed_ready_dependencies(tmp_path)
     monkeypatch.setattr(sidecar_paths, "_SIDECAR_DIR", tmp_path)
 
     spawned: dict[str, Any] = {}
@@ -171,7 +172,7 @@ async def test_spectrum_patch_runs_off_the_event_loop(
     seen: dict[str, Any] = {}
 
     # node_modules present + deps fresh, so we reach the patch run.
-    monkeypatch.setattr(photon_adapter.Path, "exists", lambda self: True)
+    seed_ready_dependencies(tmp_path)
     monkeypatch.setattr(photon_adapter, "_sidecar_deps_stale", lambda: False)
 
     async def _no_reap() -> None:

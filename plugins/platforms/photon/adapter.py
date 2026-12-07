@@ -53,6 +53,7 @@ from .auth import load_project_credentials
 # mirror files. Tests monkeypatch sidecar_paths._SIDECAR_DIR.
 from .sidecar_paths import _NPM_ERROR_LOG_MAX_CHARS, _is_in_sealed_bundle, _lock_newer_than_install, _npm_error_log, _sidecar_dir
 from .sidecar_paths import dir_writable as _dir_writable, sealed_bundle_deps_missing
+from .sidecar_paths import sidecar_dependencies_ready, sidecar_install_protected, protected_sidecar_install_message
 from hermes_constants import find_node_executable, with_hermes_node_path
 import contextlib
 
@@ -216,9 +217,8 @@ def _sidecar_error_from_response(path: str, status_code: int, text: str,
 # -- Module-level helpers (also used by check_fn / standalone send) ---------------
 
 def sidecar_deps_installed() -> bool:
-    """True when spectrum-ts is present under node_modules/ (not just node_modules/
-    itself: npm creates it before aborting on ENOSPC/timeout/EACCES)."""
-    return (_sidecar_dir() / "node_modules" / "spectrum-ts").exists()
+    """Require manifests and declared runtime entrypoints, not directory skeletons."""
+    return sidecar_dependencies_ready(_sidecar_dir())
 
 
 def _is_timeout_error(exc: BaseException) -> bool:
@@ -257,6 +257,9 @@ def check_requirements() -> bool:
         # user has no CLI to run `hermes photon setup`, so the connect path
         # must self-heal). Otherwise keep returning False so
         # `hermes setup` / status surface the missing-deps state.
+        if sidecar_install_protected(_sidecar_dir()):
+            logger.error("[photon] %s", protected_sidecar_install_message(_sidecar_dir()))
+            return False
         if (find_node_executable("npm") or can_prepare) and _dir_writable(_sidecar_dir()):
             return True
         # DEBUG, not WARNING: normal pre-setup state, and check_fn is polled from hot paths.
@@ -318,6 +321,12 @@ def _ensure_sidecar_deps_blocking() -> None:
     hold a file lock in the shared sidecar dir (a module-level lock is not shared across those imports):
     mid-install, spectrum-ts exists before npm writes its install marker."""
     sidecar_dir = _sidecar_dir()
+    if sidecar_install_protected(sidecar_dir):
+        if not sidecar_deps_installed() or _sidecar_deps_stale():
+            raise PhotonSidecarStartupError(
+                protected_sidecar_install_message(sidecar_dir),
+                code="SIDECAR_INSTALL_PROTECTED", retryable=False)
+        return  # healthy live deps: no install lockfile or writability probe
     if _is_in_sealed_bundle(sidecar_dir):
         if not sidecar_deps_installed():
             raise PhotonSidecarStartupError(
@@ -353,6 +362,10 @@ def _ensure_sidecar_deps_blocking() -> None:
         if _sidecar_deps_stale():
             logger.warning("[photon] sidecar deps are stale (lockfile newer than install); reinstalling before start")
             _reinstall_sidecar_deps()
+            if not sidecar_deps_installed() or _sidecar_deps_stale():
+                raise PhotonSidecarStartupError(
+                    "Photon dependency refresh did not produce a current, structurally ready install.",
+                    code="SIDECAR_DEPS_INSTALL_FAILED", retryable=False)
 
 
 def _reinstall_sidecar_deps() -> None:
@@ -361,9 +374,14 @@ def _reinstall_sidecar_deps() -> None:
     Mirrors ``hermes photon install-sidecar``: ``npm ci`` for an exact,
     reproducible install, falling back to ``npm install`` if the lockfile is
     missing or drifted. Runs the postinstall patch as part of the install.
-    Best-effort — a failure here just leaves the (stale) deps in place and the
-    normal ``_start_sidecar`` readiness check reports the real error.
+    Only unprotected directories may be rebuilt. Failure is fatal to this start:
+    npm can remove files before failing, so never call a failed refresh usable.
     """
+    sidecar_dir = _sidecar_dir()
+    if sidecar_install_protected(sidecar_dir):
+        raise PhotonSidecarStartupError(
+            protected_sidecar_install_message(sidecar_dir),
+            code="SIDECAR_INSTALL_PROTECTED", retryable=False)
     import pm
 
     try:
@@ -376,26 +394,31 @@ def _reinstall_sidecar_deps() -> None:
                 raise pm.InstallError("npm", "ensured but no selected binary was recorded")
             npm = str(installed.binary)
     except pm.InstallError as exc:
-        logger.warning("[photon] cannot prepare sidecar dependencies: %s", exc)
-        return
+        raise PhotonSidecarStartupError(
+            f"Cannot prepare Photon dependencies: {exc}",
+            code="SIDECAR_DEPS_INSTALL_FAILED", retryable=False) from exc
     from hermes_cli._subprocess_compat import windows_hide_flags  # no console flash on Windows
 
     def _run(verb: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [npm, verb], stdin=subprocess.DEVNULL, cwd=str(_sidecar_dir()), capture_output=True, text=True, encoding="utf-8",
+            [npm, verb], stdin=subprocess.DEVNULL, cwd=str(sidecar_dir), capture_output=True, text=True, encoding="utf-8",
             errors="replace", check=False, env=env, timeout=_NPM_REINSTALL_TIMEOUT, creationflags=windows_hide_flags())
     try:
         result = _run("ci")
         if result.returncode != 0:
             logger.warning("[photon] sidecar `npm ci` failed; falling back to `npm install`")
             result = _run("install")
-    except subprocess.TimeoutExpired:  # retried on the next reconnect tick
-        logger.error("[photon] sidecar dependency reinstall timed out after %ss", _NPM_REINSTALL_TIMEOUT)
-        return
+    except subprocess.TimeoutExpired as exc:
+        raise PhotonSidecarStartupError(
+            f"Photon dependency install timed out after {_NPM_REINSTALL_TIMEOUT}s; "
+            "the unprotected install may be incomplete and will not be started.",
+            code="SIDECAR_DEPS_INSTALL_FAILED", retryable=False) from exc
     if result.returncode == 0:
         logger.info("[photon] sidecar dependencies reinstalled from lockfile")
     else:
-        logger.error("[photon] sidecar dependency reinstall failed: %s", (result.stderr or result.stdout or "").strip())
+        raise PhotonSidecarStartupError(
+            "Photon dependency install failed: " + (result.stderr or result.stdout or "").strip(),
+            code="SIDECAR_DEPS_INSTALL_FAILED", retryable=False)
 
 
 def validate_config(cfg: PlatformConfig) -> bool:
