@@ -55,6 +55,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -433,6 +434,45 @@ def _git_env(
     return env
 
 
+def _cleanup_index_lock(lock: Path, *, after_timeout: bool = False) -> None:
+    """Recover an orphan without stealing a live or newly replaced index lock.
+
+    Pre-existing locks must be older than twice the longest staging timeout.
+    The sole age exception is our timed-out child's lock: subprocess.run has
+    killed and waited for it, and the caller verified no lock existed at spawn.
+    lsof also protects against surviving descendants; unavailable/uncertain
+    holder checks fail closed (including platforms without lsof).
+    Callers serialize checkpoint operations with store_lock.
+    """
+    try:
+        before = lock.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            return
+        if not after_timeout and time.time() - before.st_mtime <= 4 * _GIT_TIMEOUT:
+            return
+        lsof = shutil.which("lsof")
+        if lsof is None:
+            return
+        holders = subprocess.run(
+            [lsof, "-nP", "-t", "--", str(lock)], capture_output=True, text=True,
+            timeout=10, stdin=subprocess.DEVNULL, check=False,
+            creationflags=windows_hide_flags(),
+        )
+        # lsof returns 1 with empty output only when it found no open file.
+        if holders.returncode != 1 or holders.stdout.strip() or holders.stderr.strip():
+            return
+        # A writer may have replaced/touched the file during the holder probe.
+        if lock.lstat() != before:
+            return
+        lock.unlink()
+        logger.warning("Removed %s checkpoint index lock: %s",
+                       "timed-out git's" if after_timeout else "stale orphaned", lock)
+    except FileNotFoundError:
+        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Checkpoint index lock cleanup skipped for %s: %s", lock, exc)
+
+
 def _run_git(
     args: list[str],
     store: Path,
@@ -466,8 +506,20 @@ def _run_git(
         return False, "", "git is not installed or not on PATH"
     cmd = [git, *args]
     allowed_returncodes = allowed_returncodes or set()
+    index_lock = (index_file.with_name(index_file.name + ".lock")
+                  if index_file is not None and env.get("GIT_INDEX_FILE") == str(index_file) else None)
+    lock_absent_at_spawn = False
 
     try:
+        if index_lock is not None:
+            # Run before read-tree as well as staging; both write this index.
+            _cleanup_index_lock(index_lock)
+            try:
+                index_lock.lstat()
+            except FileNotFoundError:
+                lock_absent_at_spawn = True
+            except OSError:
+                pass  # Unknown ownership: never clean this lock on timeout.
         # NUL-delimited git output contains literal filenames, not text lines.
         text_options = {} if "-z" in args else {"text": True, "encoding": "utf-8", "errors": "replace"}
         result = subprocess.run(
@@ -494,6 +546,10 @@ def _run_git(
             )
         return ok, stdout, stderr
     except subprocess.TimeoutExpired:
+        # subprocess.run kills AND reaps the child before raising. Never use
+        # this age exemption for a lock that predated the timed-out command.
+        if index_lock is not None and lock_absent_at_spawn:
+            _cleanup_index_lock(index_lock, after_timeout=True)
         msg = f"git timed out after {timeout}s: {' '.join(cmd)}"
         logger.error(msg, exc_info=True)
         return False, "", msg
