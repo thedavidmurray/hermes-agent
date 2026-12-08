@@ -62,8 +62,8 @@ def load_config() -> ConnectorConfig:
         if not isinstance(tools_cfg, dict):
             tools_cfg = {}
         return ConnectorConfig.from_raw(tools_cfg.get("connectors"))
-    except Exception as e:
-        logger.debug("Failed to load connector config: %s", e)
+    except Exception:
+        logger.debug("Failed to load connector config")
         return ConnectorConfig.from_raw(None)
 
 
@@ -91,23 +91,37 @@ def connectors_available(
     not in the schema at all, so the model never narrates a gateway 404 to a user the portal has
     not enabled. Free-tier identities are always in, and so is a user with no identity who may get
     one; accounts are in only when the portal says so via the token claim."""
+    state = None
     try:
         resolved_loader = config_loader or load_config
         if not resolved_loader().enabled:
-            return False
+            return _unavailable("config_disabled")
         if entitlement_check is None:
             from hermes_cli.anon_auth import is_guest_state
             from tools.managed_tool_gateway import _read_nous_provider_state
 
             # Availability must not mint or refresh an identity.
-            if is_guest_state(_read_nous_provider_state()) or guest_identity_pending():
+            state = _read_nous_provider_state()
+            if is_guest_state(state) or guest_identity_pending():
                 return True
 
             entitlement_check = managed_tools_rolled_out
-        return bool(entitlement_check())
-    except Exception as e:
-        logger.debug("Connector availability check failed: %s", e)
-        return False
+        if entitlement_check():
+            return True
+        auth_error = state.get("last_auth_error") if isinstance(state, dict) else None
+        if isinstance(auth_error, dict) and auth_error.get("relogin_required") is True:
+            return _unavailable("auth_relogin_required")
+        return _unavailable("login_or_rollout_unavailable")
+    except Exception:
+        # Exception text can contain bearer material or provider response bodies.
+        return _unavailable("availability_check_error")
+
+
+def _unavailable(reason: str) -> bool:
+    """Only fixed local reason codes cross the logging boundary, never auth payloads."""
+    log = logger.warning if reason in {"auth_relogin_required", "availability_check_error"} else logger.info
+    log("connectors_available returned False (reason=%s)", reason)
+    return False
 
 
 def guest_identity_pending() -> bool:

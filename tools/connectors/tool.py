@@ -146,6 +146,11 @@ MANAGE_CONNECTIONS_SCHEMA = {
 }
 
 
+def check_manage_connections_available() -> bool:
+    """Named registry probe; resolve the gate dynamically for profile-scoped checks."""
+    return gateway_config.connectors_available()
+
+
 registry.register(
     name="manage_connections",
     toolset="connections",
@@ -159,7 +164,7 @@ registry.register(
         args, session_id=kw.get("session_id"), tool_call_id=kw.get("tool_call_id"),
         connectors_available=gateway_config.connectors_available,
     ),
-    check_fn=lambda: gateway_config.connectors_available(),
+    check_fn=check_manage_connections_available,
     emoji="🔗",
 )
 
