@@ -272,6 +272,8 @@ async def test_concurrent_profile_connects_install_shared_sidecar_deps_once(
 
     for module, paths in ((photon_adapter, sidecar_paths), (other_adapter, other_paths)):
         monkeypatch.setattr(paths, "_SIDECAR_DIR", tmp_path)
+        # The independent copy needs the conftest's stand-in for the shared live root too.
+        monkeypatch.setattr(paths, "_PROTECTED_SIDECAR_DIR", sidecar_paths._PROTECTED_SIDECAR_DIR)
         monkeypatch.setattr(module, "sidecar_deps_installed", lambda module=module: installed_seen_by(module))
         monkeypatch.setattr(module, "_sidecar_deps_stale", lambda: False)
         monkeypatch.setattr(module, "_reinstall_sidecar_deps", reinstall)
