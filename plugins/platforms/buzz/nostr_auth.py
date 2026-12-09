@@ -92,9 +92,11 @@ def _point_add(left: Point, right: Point) -> Point:
     if x1 == x2:
         if (y1 + y2) % FIELD_ORDER == 0:
             return None
-        slope = (3 * x1 * x1) * pow(2 * y1, FIELD_ORDER - 2, FIELD_ORDER)
+        # pow(v, -1, p) (extended Euclid) is ~60x faster than Fermat pow(v, p-2, p); the old form made one
+        # signature cost ~0.3 s of pure-Python CPU and stalled the gateway loop during reconnect bursts.
+        slope = (3 * x1 * x1) * pow(2 * y1, -1, FIELD_ORDER)
     else:
-        slope = (y2 - y1) * pow(x2 - x1, FIELD_ORDER - 2, FIELD_ORDER)
+        slope = (y2 - y1) * pow(x2 - x1, -1, FIELD_ORDER)
     slope %= FIELD_ORDER
     x3 = (slope * slope - x1 - x2) % FIELD_ORDER
     return x3, (slope * (x1 - x3) - y1) % FIELD_ORDER

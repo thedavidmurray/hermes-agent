@@ -793,3 +793,48 @@ async def test_ws_discovery_task_cancelled_when_connection_exits(monkeypatch):
 
     assert started, "discovery task was never started with the connection"
     assert all(t.done() for t in started), "discovery task outlived its connection"
+
+
+def test_authenticate_websocket_signs_off_the_event_loop(monkeypatch):
+    """Regression (t_4379f6e8): NIP-42 signing must not run on the gateway event loop thread."""
+    import threading
+
+    adapter = _make_adapter()
+    loop_thread = {}
+    sign_thread = {}
+    real_build = _buzz_mod._nostr_auth.build_auth_event
+
+    def _spy(**kwargs):
+        sign_thread["t"] = threading.get_ident()
+        return real_build(**kwargs)
+
+    monkeypatch.setattr(_buzz_mod._nostr_auth, "build_auth_event", _spy)
+
+    class _Ws:
+        def __init__(self):
+            self.sent = []
+            self._queue = [json.dumps(["AUTH", "chal-1"])]
+
+        async def recv(self):
+            if self._queue:
+                return self._queue.pop(0)
+            event = json.loads(self.sent[-1])[1]
+            return json.dumps(["OK", event["id"], True, ""])
+
+        async def send(self, data):
+            self.sent.append(data)
+
+    async def _run():
+        loop_thread["t"] = threading.get_ident()
+        await adapter._authenticate_websocket(_Ws())
+
+    asyncio.run(_run())
+    assert sign_thread["t"] != loop_thread["t"]
+
+
+def test_point_multiply_is_fast_enough_for_the_loop():
+    """Regression (t_4379f6e8): a full BIP-340 signature must stay well under the 10 s loop-stall threshold."""
+    start = time.perf_counter()
+    for _ in range(5):
+        nostr_auth.schnorr_sign(bytes(32), TEST_PRIVATE_KEY, auxiliary_randomness=bytes(32))
+    assert (time.perf_counter() - start) / 5 < 0.05

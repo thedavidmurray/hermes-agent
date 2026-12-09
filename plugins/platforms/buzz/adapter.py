@@ -1019,7 +1019,12 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                 auth_tag = _resolve_auth_tag(getattr(self, "_extra", None))
             except ValueError:
                 auth_tag = ""
-        event = _nostr_auth.build_auth_event(private_key=self._private_key, challenge=str(message[1]), relay_url=self._websocket_url(), auth_tag_json=auth_tag)
+        # Signing is pure-Python secp256k1 math: run it off the event loop so a reconnect burst across many
+        # multiplexed Buzz identities cannot block Discord heartbeats and TUI websocket writes (t_4379f6e8).
+        event = await asyncio.to_thread(
+            _nostr_auth.build_auth_event, private_key=self._private_key, challenge=str(message[1]),
+            relay_url=self._websocket_url(), auth_tag_json=auth_tag,
+        )
         await websocket.send(json.dumps(["AUTH", event], separators=(",", ":")))
         while True:
             response = json.loads(await asyncio.wait_for(websocket.recv(), timeout=_WS_AUTH_TIMEOUT))
