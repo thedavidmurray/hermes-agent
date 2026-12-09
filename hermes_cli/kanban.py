@@ -918,6 +918,21 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                 fail_msg[tid] = gate_err
                 return False
             fail_msg[tid] = f"cannot complete {tid} (unknown id or terminal state)"
+            # Done-claim code gate (same as the kanban_complete tool); --skip-done-check is the human override.
+            code_check = None
+            skip_done_check = bool(getattr(args, "skip_done_check", False))
+            if not skip_done_check:
+                from hermes_cli import kanban_done_check as done_check
+                task = kb.get_task(conn, tid)
+                if task is not None:
+                    try:
+                        code_check = done_check.gate_completion(
+                            kb, conn, task, tid, metadata, board=getattr(args, "board", None))
+                    except done_check.DoneCheckRejected as rejected:
+                        fail_msg[tid] = (f"cannot complete {tid}: done-claim check failed: "
+                                         + "; ".join(rejected.result.reasons)
+                                         + ". Fix the evidence in --metadata, or --skip-done-check to override.")
+                        return False
             try:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
@@ -939,6 +954,9 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                     detail = ", ".join(f"{pid} ({status})" for pid, status in blockers)
                     fail_msg[tid] = (f"cannot complete {tid}: unsatisfied parent dependencies: {detail}; "
                                      f"complete the parents first, or `hermes kanban unlink <parent> {tid}`.")
+            elif not skip_done_check:
+                from hermes_cli import kanban_done_check as done_check
+                done_check.spawn_jev_shadow(tid, getattr(args, "board", None), code_check)
             return done
 
         return _bulk_apply(ids, op, lambda tid: f"Completed {tid}", fail_msg.__getitem__)

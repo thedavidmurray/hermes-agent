@@ -774,6 +774,20 @@ def _handle_complete(args: dict, **kw) -> str:
         # actually reachable — see _goal_judge_available for why an unavailable judge fails open.
         task = kb.get_task(conn, tid)
         _goal_gate("kanban_complete", task, tid, (summary or result or "").strip())
+        # Done-claim code gate: cited commits must exist, claimed files must be in their
+        # diff, a cited test_command must exit 0 on re-run. Runs before the write txn,
+        # so a rejection leaves the task in-flight. Jev runs afterwards, shadow-only.
+        from hermes_cli import kanban_done_check as _done_check
+        try:
+            _code_check = _done_check.gate_completion(
+                kb, conn, task, tid, metadata, board=args.get("board"))
+        except _done_check.DoneCheckRejected as rejected:
+            return tool_error(
+                "kanban_complete blocked by the done-claim check: "
+                + "; ".join(rejected.result.reasons)
+                + ". Your task is still in-flight (no state change). Fix the evidence "
+                "(metadata.commit = a sha in metadata.repo, changed_files touched by that "
+                "commit, test_command that passes) or drop the false claim, then retry.")
         try:
             ok = kb.complete_task(
                 conn, tid, result=result, summary=summary, metadata=metadata,
@@ -825,6 +839,7 @@ def _handle_complete(args: dict, **kw) -> str:
                     f"{detail}; complete the parents first (done or archived)")
             _check(False, (task.last_failure_error if task else None) or
                    f"could not complete {tid} (unknown id, stale run, or already terminal)")
+        _done_check.spawn_jev_shadow(tid, args.get("board"), _code_check)
         run = kb.latest_run(conn, tid)
         # Artifact staging is atomic with the completion write, so a worker that
         # read `kanban_attachments` before completing saw an empty list and has

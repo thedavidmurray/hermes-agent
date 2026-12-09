@@ -303,6 +303,9 @@ _SPECS = [
         _arg("--force", action="store_true",
              help="Override the live-claim guard: complete a running, claimed task "
                   "even without owning its run (closes the worker's run)."),
+        _arg("--skip-done-check", action="store_true",
+             help="Human override: skip the done-claim code gate (commit/files/test re-run) "
+                  "and the shadow Jev judge for this completion."),
     ], help="Mark one or more tasks done"),
     _cmd("edit", [
         _TASK_ID,
