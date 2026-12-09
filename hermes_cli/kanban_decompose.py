@@ -33,6 +33,18 @@ from hermes_cli.kanban_specify import _profile_author as _specify_author
 
 logger = logging.getLogger(__name__)
 
+_RESULT_REPORTING_RULE = "Report all valid results regardless of outcome — failed approaches, null/negative results and things you couldn't verify count as full deliverables."
+_RESULT_CALIBRATION = "A non-significant result is 'not shown', not 'no effect'."
+
+
+def _reporting_body(body: object) -> str:
+    """Keep reporting instructions in every emitted single/child task body."""
+    text = body.strip() if isinstance(body, str) else ""
+    for line in (_RESULT_REPORTING_RULE, _RESULT_CALIBRATION):
+        if line not in text.splitlines():
+            text = text + ("\n" if text else "") + line
+    return text
+
 
 _SYSTEM_PROMPT = """You are the Kanban decomposer for the Hermes Agent board.
 
@@ -74,6 +86,9 @@ Rules:
     and the system will route to the default_assignee.
   - Each child task body is what a fresh worker will read with no other
     context — be specific about goal, approach, and acceptance criteria.
+  - Include these exact lines in every worker body (single or child):
+    Report all valid results regardless of outcome — failed approaches, null/negative results and things you couldn't verify count as full deliverables.
+    A non-significant result is 'not shown', not 'no effect'.
 
 When the task is genuinely a single unit of work (no useful decomposition),
 return:
@@ -228,6 +243,7 @@ def _apply_single(task: kb.Task, parsed: dict, routing: _Routing, author: str) -
         )
     if title_val is None and body_val is None:
         return DecomposeOutcome(task.id, False, "decomposer returned fanout=false with no title/body")
+    body_val = _reporting_body(body_val if body_val is not None else task.body)
     with kbc.connect_closing() as conn:
         ok = kb.specify_triage_task(
             conn, task.id, title=title_val, body=body_val, assignee=assignee_val, author=author,
@@ -263,7 +279,7 @@ def _clean_children(task_id: str, raw_tasks: list, routing: _Routing) -> tuple[l
             parents = []
         children.append({
             "title": title.strip()[:200],
-            "body": body.strip() if isinstance(body, str) else "",
+            "body": _reporting_body(body),
             "assignee": chosen,
             # Drop non-int, out-of-range and self parent indices.
             "parents": [p for p in parents if isinstance(p, int) and 0 <= p < len(raw_tasks) and p != idx],
