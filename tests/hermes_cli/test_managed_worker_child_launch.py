@@ -92,40 +92,65 @@ def test_an_ordinary_launch_still_probes_and_may_return_the_store_python(checkou
         return True
 
     import sys
-    from types import ModuleType
+    # Use a class as fake pm module (like the managed worker test) but with environments
+    class FakePM:
+        venv_is_current = staticmethod(_probe)
+        class client:
+            venv_is_current = staticmethod(_probe)
+        class environments:
+            @staticmethod
+            def named_install_state_dir():
+                return None
+            @staticmethod
+            def owning_home_root(root):
+                return None
+            @staticmethod
+            def payload_command_dir(root):
+                return None
+            @staticmethod
+            def store_root(root):
+                return None
+            @staticmethod
+            def site_packages(env):
+                return checkout / "dummy"
+            @staticmethod
+            def venv_bin_dir(env):
+                return checkout / "dummy"
+            @staticmethod
+            def committed_venv(root):
+                return None
+            @staticmethod
+            def payload_venv(root):
+                return None
+            @staticmethod
+            def _foreign_python(env):
+                return None
+            @staticmethod
+            def _skip_foreign_environment(*a, **k):
+                return None
+            @staticmethod
+            def _require_own_dependencies(*a, **k):
+                return None
+            @staticmethod
+            def runtime_facts_path(root):
+                return root / "dummy"
+            @staticmethod
+            def install_state_dir(root):
+                return root / "dummy"
+            @staticmethod
+            def lease_generation(env):
+                return lambda: None
+            @staticmethod
+            def recover_publication(root):
+                return None
+            @staticmethod
+            def _publication_may_expose_plugin_code(root):
+                return False
+            @staticmethod
+            def _warn_publication_recovery_failure(*a, **k):
+                return None
 
-    # Build a complete fake pm package
-    fake_pm = ModuleType("pm")
-    fake_pm.__path__ = []  # namespace package
-    fake_pm.venv_is_current = _probe
-
-    fake_client = ModuleType("pm.client")
-    fake_client.venv_is_current = _probe
-    sys.modules["pm.client"] = fake_client
-    fake_pm.client = fake_client
-
-    fake_env = ModuleType("pm.environments")
-    fake_env.named_install_state_dir = lambda: None
-    fake_env.owning_home_root = lambda root: None
-    fake_env.payload_command_dir = lambda root: None
-    fake_env.store_root = lambda root: None
-    fake_env.site_packages = lambda env: root / "dummy"
-    fake_env.venv_bin_dir = lambda env: root / "dummy"
-    fake_env.committed_venv = lambda root: None
-    fake_env.payload_venv = lambda root: None
-    fake_env._foreign_python = lambda env: None
-    fake_env._skip_foreign_environment = lambda *a, **k: None
-    fake_env._require_own_dependencies = lambda *a, **k: None
-    fake_env.runtime_facts_path = lambda root: root / "dummy"
-    fake_env.install_state_dir = lambda root: root / "dummy"
-    fake_env.lease_generation = lambda env: lambda: None
-    fake_env.recover_publication = lambda root: None
-    fake_env._publication_may_expose_plugin_code = lambda root: False
-    fake_env._warn_publication_recovery_failure = lambda *a, **k: None
-    sys.modules["pm.environments"] = fake_env
-    fake_pm.environments = fake_env
-
-    sys.modules["pm"] = fake_pm
+    sys.modules["pm"] = FakePM
 
     monkeypatch.setattr(sys, "argv", [str(checkout / "hermes_cli" / "main.py")])
     monkeypatch.setattr(venv_sync, "read_install_stamp", lambda root: {"updateMechanism": "self"}, raising=False)
