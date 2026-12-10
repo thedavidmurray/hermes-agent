@@ -38,6 +38,35 @@ from utils import unlink_files_older_than
 _log = logging.getLogger(__name__)
 
 
+def _get_default_reviewer() -> str:
+    """Get the default reviewer from config (kanban.default_reviewer, default 'verifier')."""
+    import yaml
+    from pathlib import Path
+    import os
+
+    # Check HERMES_HOME first, then ~/.hermes
+    hermes_home = os.environ.get("HERMES_HOME")
+    if hermes_home:
+        config_path = Path(hermes_home) / "config.yaml"
+    else:
+        config_path = Path.home() / ".hermes" / "config.yaml"
+
+    if not config_path.exists():
+        return "verifier"
+
+    try:
+        with config_path.open() as f:
+            config = yaml.safe_load(f) or {}
+        kanban_cfg = config.get("kanban") if isinstance(config, dict) else None
+        if isinstance(kanban_cfg, dict):
+            default_reviewer = kanban_cfg.get("default_reviewer")
+            if isinstance(default_reviewer, str) and default_reviewer.strip():
+                return default_reviewer.strip()
+    except Exception:
+        pass
+    return "verifier"
+
+
 # --- Shared micro-helpers (row access, JSON, env, git) ---
 
 def _lossy_text(value: Any) -> Any:
@@ -2283,8 +2312,52 @@ def claim_review_task(
 ) -> Optional[Task]:
     """Atomic ``review -> running`` (None when lost). Parents are re-checked
     (one may have reopened meanwhile) and a NEW run tracks the reviewer
-    separately from the implementer."""
+    separately from the implementer.
+
+    Defense-in-depth: if the task's assignee equals the implementer from the
+    latest review_requested event, reroute to default_reviewer and record
+    review_rerouted event. If no default_reviewer, record review_self_blocked.
+    """
     now = int(time.time())
+
+    # Defense-in-depth: check for self-review assignment
+    task_row = conn.execute(
+        "SELECT assignee FROM tasks WHERE id = ? AND status = 'review'", (task_id,)
+    ).fetchone()
+    if task_row is not None:
+        current_assignee = task_row["assignee"]
+        requested_event = _latest_event(conn, task_id, "review_requested")
+        if requested_event is not None:
+            implementer = _nonblank_str(_json_dict(_row_get(requested_event, "payload")).get("implementer"))
+            if implementer and current_assignee == implementer:
+                # Self-review detected - reroute to default reviewer
+                default_reviewer = _get_default_reviewer()
+                if default_reviewer and default_reviewer.strip():
+                    default_reviewer = _canonical_assignee(default_reviewer)
+                    if default_reviewer != current_assignee:
+                        # Reassign to default reviewer
+                        conn.execute(
+                            "UPDATE tasks SET assignee = ? WHERE id = ?",
+                            (default_reviewer, task_id),
+                        )
+                        _append_event(
+                            conn, task_id, "review_rerouted",
+                            {"from": current_assignee, "to": default_reviewer, "reason": "implementer_cannot_self_review"},
+                        )
+                    else:
+                        # Default reviewer is same as implementer - block
+                        _append_event(
+                            conn, task_id, "review_self_blocked",
+                            {"reason": "implementer_cannot_self_review", "implementer": implementer, "default_reviewer": default_reviewer},
+                        )
+                else:
+                    # No default reviewer configured - block
+                    _append_event(
+                        conn, task_id, "review_self_blocked",
+                        {"reason": "implementer_cannot_self_review", "implementer": implementer, "default_reviewer": None},
+                    )
+                return None
+
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
@@ -3393,7 +3466,22 @@ def request_review(
                         "latest changes_requested event is missing or "
                         "malformed); pass reviewer= explicitly",
                     )
-            reviewer = _canonical_assignee(reviewer)
+                # First review: no prior reviewer.
+                # Only apply default_reviewer when transitioning from RUNNING (implementation)
+                # to REVIEW. For READY->REVIEW (pre-assigned review tasks), keep assignee.
+                if reviewer is None and trow["status"] == "running":
+                    default_reviewer = _get_default_reviewer()
+                    reviewer = default_reviewer
+                    reviewer_source = "default"
+                elif reviewer is None:
+                    # READY->REVIEW with no reviewer: keep original assignee (pre-assigned reviewer)
+                    reviewer_source = "assignee"
+                else:
+                    reviewer_source = "prior"
+            else:
+                # Explicit reviewer passed
+                reviewer_source = "explicit"
+            reviewer = _canonical_assignee(reviewer) if reviewer is not None else None
             # The actor is the run that did the work. ``assignee`` is the actor
             # only while a worker holds the card; on a never-claimed card it is
             # whoever the operator assigned -- possibly the reviewer itself,
@@ -3408,9 +3496,24 @@ def request_review(
                     "SELECT profile FROM task_runs WHERE id = ?",
                     (trow["current_run_id"],),
                 ).fetchone()
-                implementer = arow["profile"] if arow else None
+                # Only use the current run's profile if this is the FIRST review
+                # (no prior review_requested event). For re-reviews, the implementer
+                # is recorded in the latest review_requested event.
+                requested_event = _latest_event(conn, task_id, "review_requested")
+                if requested_event is not None:
+                    # Re-review: get implementer from the review_requested event
+                    payload = _json_dict(_row_get(requested_event, "payload"))
+                    implementer = _nonblank_str(payload.get("implementer"))
+                else:
+                    # First review: use current run's profile
+                    implementer = arow["profile"] if arow else None
             if implementer is None and trow["assignee"] != reviewer:
                 implementer = trow["assignee"]
+            # For READY->REVIEW with no reviewer (pre-assigned reviewer), the reviewer
+            # for the event payload is the task's assignee, even though we don't change it.
+            event_reviewer = reviewer
+            if reviewer is None and trow["status"] == "ready":
+                event_reviewer = trow["assignee"]
             assignee_sql = ", assignee = ?" if reviewer is not None else ""
             run_guard = "" if expected_run_id is None else " AND current_run_id = ?"
             params: tuple[Any, ...] = (
@@ -3446,8 +3549,12 @@ def request_review(
             payload: dict = {
                 "summary": _first_line(summary, 400) or None,
                 "implementer": implementer,
-                "reviewer": reviewer,
+                "reviewer": event_reviewer,
+                "reviewer_source": reviewer_source,
             }
+            # Flag self-review when explicit reviewer equals implementer
+            if reviewer_source == "explicit" and implementer and reviewer == implementer:
+                payload["self_review"] = True
             staged = _cleaned_artifact_paths(metadata)
             if staged:
                 payload["artifacts"] = staged
