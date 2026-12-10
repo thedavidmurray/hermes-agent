@@ -697,11 +697,14 @@ def activate_dependencies(project_root: Path) -> None:
     state = install_state_dir(project_root)
     # A folder a launcher named holds no selection of this process: nothing in it is read or replayed.
     if named_install_state_dir() is None and state.is_dir():
-        from hermes_cli.runtime_state import runtime_lock, recover_publication, lease_generation
+        from hermes_cli.runtime_state import runtime_lock, recover_publication, lease_generation, INSTALL_LOCK_TIMEOUT_SECONDS
         # The lock's holder may be another profile's backend running a full dependency rebuild;
         # this process only reads the committed selection, so it proceeds without waiting rather
         # than leaving the backend unbound (see runtime_lock).
-        with runtime_lock(project_root) as held:
+        # Supervised children (gateway-managed workers) have their environment prepared by the owner;
+        # they must not wait on the install lock, as contention causes HELLO deadline misses.
+        supervised = os.environ.get("HERMES_SUPERVISED_CHILD", "").strip().lower() in ("1", "true", "yes", "on")
+        with runtime_lock(project_root, timeout=0.0 if supervised else INSTALL_LOCK_TIMEOUT_SECONDS) as held:
             if held:
                 try:
                     recover_publication(project_root)

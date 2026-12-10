@@ -435,6 +435,23 @@ def _is_tail_script(root: Path, argv0: str) -> bool:
     return script.name in _TAIL_SCRIPTS and script.resolve().parent == root / "hermes_cli"
 
 
+#: The managed worker is a private exec entry the gateway spawns per turn (see
+#: ``gateway.session_managed_worker``); it is never a user's launch.
+_MANAGED_WORKER_SCRIPT = "managed_worker.py"
+
+
+def _is_managed_worker_child(root: Path, argv0: str) -> bool:
+    """Exact own-script identity of the managed worker exec entry.
+
+    Same rule as the tail scripts: argv is not inherited by the processes that
+    entry spawns, so only the managed worker itself answers true.
+    """
+    script = Path(argv0)
+    # Resolve both sides to handle /var vs /private/var on macOS
+    return (script.name == _MANAGED_WORKER_SCRIPT
+            and script.resolve().parent == (root / "agent").resolve())
+
+
 def _supervised_child() -> bool:
     """A launcher-marked child: booted by a manager, not a user's shell.
 
@@ -545,6 +562,18 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     root = Path(project_root).resolve()
     # sys.argv[0] is this process's script identity; *argv* carries only the command.
     if _is_tail_script(root, sys.argv[0]):
+        return None
+    if _is_managed_worker_child(root, sys.argv[0]):
+        # The managed worker is spawned by an owner that already prepared the
+        # install: it selected the committed dependency environment and passes
+        # the child an interpreter that carries it. The child must not
+        # re-derive that selection: the currency probe re-hashes EVERY enabled
+        # plugin member of EVERY profile (171 directories on this host) on each
+        # spawn, and N workers starting at once contend for the same tree, so
+        # the child's first frame arrived after the owner's 60s HELLO deadline
+        # and the owner booked it as a pre-bind loss (the fleet-wide
+        # managed_worker_hello_timeout bursts). The update tail itself stays
+        # the owner's obligation: this child neither probes nor repairs it.
         return None
 
     from hermes_cli._parser import command_argv

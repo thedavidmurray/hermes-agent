@@ -432,14 +432,26 @@ def _worker_env(authority):
     from pathlib import Path
     from agent.secret_scope import is_multiplex_active
     from terminal_backends.local import _is_routed_home
+    import os
     home = Path(str(authority.profile_id))
     if not home.is_absolute():
-        return None
+        # Not a real profile home; mark as supervised so the child skips the currency probe
+        # and install-lock wait. Return a minimal env with the marker.
+        env = os.environ.copy()
+        env['HERMES_SUPERVISED_CHILD'] = '1'
+        from hermes_constants import apply_subprocess_home_env
+        apply_subprocess_home_env(env)
+        return env
     # Keyed on the worker's OWNING profile, not only the process-wide multiplex flag: a worker for
     # another profile must never inherit the launch environ even when that flag reads False.
     routed = _is_routed_home(home)
     if not routed and not is_multiplex_active():
-        return None
+        # Single-profile gateway: inherit process env but mark supervised child.
+        env = os.environ.copy()
+        env['HERMES_SUPERVISED_CHILD'] = '1'
+        from hermes_constants import apply_subprocess_home_env
+        apply_subprocess_home_env(env)
+        return env
     from agent.secret_scope import build_profile_secret_scope
     from terminal_backends.local import _scrub_credentials, build_subprocess_env, strip_launch_profile_env
     # The scrub removes credentials, not settings: the launch profile's TERMINAL_* policy and
@@ -456,6 +468,9 @@ def _worker_env(authority):
         secrets = {**_launch_env_only_credentials(home, env), **secrets}
     env.update({k: v for k, v in secrets.items() if v is not None})
     env['HERMES_HOME'] = str(home)
+    # Mark as supervised child: the gateway owns the worker lifetime and has already
+    # prepared the install. The child skips the currency probe and the install-lock wait.
+    env['HERMES_SUPERVISED_CHILD'] = '1'
     from hermes_constants import apply_subprocess_home_env
     apply_subprocess_home_env(env)
     return env
