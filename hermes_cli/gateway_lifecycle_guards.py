@@ -98,10 +98,15 @@ def _work_lines(verb: str, home: Path, work: dict[str, Any], flag_hint: str) -> 
     return lines
 
 
-def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = None, profile: Optional[str] = None) -> None:
+def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = None, profile: Optional[str] = None) -> bool:
     """Exit 1 naming the live work unless ``--interrupt`` was passed; with it, say what is interrupted.
     ``host_home``/``profile``: a served profile's stop/restart unserves only that profile in the host,
-    so only its work counts."""
+    so only its work counts.
+    
+    Returns True when force interrupt is requested (args.interrupt was passed or user confirmed 'y'),
+    False when the operation should proceed normally (no live work or user declined).
+    Raises SystemExit(1) when refusing to interrupt (no terminal or user declined).
+    """
     if profile:
         hint = f"hermes -p {profile} gateway {{verb}} {INTERRUPT_FLAG}"
         # No answer (control socket down) proceeds: the park marker path exists for exactly that host.
@@ -109,14 +114,14 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
     else:
         lines = refusal_lines(verb, _candidate_homes(getattr(args, "system", False)))
     if not lines:
-        return
+        return False
     from hermes_cli.gateway import print_error, print_warning
 
     if getattr(args, "interrupt", False):
         print_warning(lines[0].replace(f"Refusing to {verb} the gateway", f"--yes: {verb} proceeds"))
         for line in lines[1:-2]:
             print(line)
-        return
+        return True  # Force interrupt requested
     if sys.stdin.isatty() and sys.stdout.isatty():
         from hermes_cli.cli_output import prompt_yes_no
 
@@ -124,7 +129,9 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
         for line in lines[1:-2]:
             print(line)
         if prompt_yes_no(f"Interrupt them and {verb} the gateway?", default=False):
-            return
+            # User confirmed - mark as interrupt requested and return True
+            setattr(args, "interrupt", True)
+            return True
         print(f"  Cancelled: the gateway was not {'stopped' if verb == 'stop' else 'restarted'}.")
         sys.exit(1)
     print_error(lines[0])

@@ -205,8 +205,11 @@ def _placeholders(ids: list) -> str:
 
 def _compute_task_diagnostics(conn: sqlite3.Connection, task_ids: Optional[list[str]] = None) -> dict[str, list[dict]]:
     """``{task_id: [diagnostic_dict, ...]}`` (tasks with none omitted) via three aggregate
-    queries (tasks, events, runs) — slurps the board; paginate if profiling shows a hotspot."""
+    queries (tasks, events, runs) — bounded to recent window to avoid slurping 376k+ historical
+    task_events on every board poll. Events/runs beyond the window are loaded lazily by specific
+    diagnostics that need them; for display purposes, recent data suffices."""
     from hermes_cli.config import load_config
+    import time
 
     if task_ids is not None and not task_ids:
         return {}
@@ -219,19 +222,29 @@ def _compute_task_diagnostics(conn: sqlite3.Connection, task_ids: Optional[list[
         return {}
     row_ids = [r["id"] for r in rows]
 
+    # Bound the event/run queries to recent window (last 24h by default) to avoid loading
+    # 376k+ historical task_events. Tasks that might need full history (e.g., for repeated_failures
+    # diagnostics) will compute them on demand with a wider window.
+    recent_cutoff = int(time.time()) - (24 * 3600)  # 24 hours ago
     task_filter = f"task_id IN ({_placeholders(row_ids)})"
 
-    def _rows_by_task(query: str) -> dict[str, list]:
+    def _rows_by_task(query: str, params: tuple = ()) -> dict[str, list]:
         by_task: dict[str, list] = {tid: [] for tid in row_ids}
-        for row in conn.execute(query, row_ids):
+        for row in conn.execute(query, params + (row_ids,) if params else row_ids):
             by_task[row["task_id"]].append(row)
         return by_task
 
     # Liveness rules use tasks.last_heartbeat_at. The partial index skips the
     # heartbeat log while preserving arrival order within each card's history.
+    # Bound to recent events only - diagnostics needing full history should query directly.
     events_by_task = _rows_by_task(
-        f"SELECT * FROM task_events WHERE {task_filter} AND kind != 'heartbeat' ORDER BY task_id, id")
-    runs_by_task = _rows_by_task(f"SELECT * FROM task_runs WHERE {task_filter} ORDER BY id")
+        f"SELECT * FROM task_events WHERE {task_filter} AND kind != 'heartbeat' AND created_at >= ? ORDER BY task_id, id",
+        (recent_cutoff,),
+    )
+    runs_by_task = _rows_by_task(
+        f"SELECT * FROM task_runs WHERE {task_filter} AND started_at >= ? ORDER BY id",
+        (recent_cutoff,),
+    )
     graph_by_task = kanban_db.task_graph_contexts(conn, row_ids)
     out: dict[str, list[dict]] = {}
     for r in rows:

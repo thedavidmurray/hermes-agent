@@ -5300,7 +5300,15 @@ def _cmd_restart(args):
     if not restart_all:
         _guard_named_profile_under_multiplexer(force=force)
     from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
-    refuse_while_sessions_live("restart", args)
+    # If force interrupt is requested (via --interrupt or user confirmation), use the control socket
+    # pause-for-update path with force=True to invoke force_restart() instead of bare SIGUSR1.
+    if not restart_all and refuse_while_sessions_live("restart", args):
+        from hermes_cli.config import get_hermes_home
+        from hermes_cli.control_socket import pause_gateway_for_update
+        home = get_hermes_home()
+        if pause_gateway_for_update(home, force=True):
+            return
+        # Fall through to the normal restart path if control socket unavailable
     if restart_all and _dispatch_all_via_service_manager_if_s6("restart"):
         return
     if not restart_all and _dispatch_via_service_manager_if_s6("restart"):

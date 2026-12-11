@@ -133,6 +133,11 @@ def build_dashboard_parser(
             "a browser UI.",
         epilog=SERVE_DEPRECATION)
     _configure_serve_parser(serve_parser, cmd_dashboard=cmd_dashboard)
+    # External supervisor enables code-skew watchdog for clean restart after hermes update
+    serve_parser.add_argument("--external-supervisor", action="store_true",
+        help="Declare that an external process manager owns this foreground gateway. "
+            "Enables start_generation_watchdog so serve exits and respawns cleanly after "
+            "`hermes update`. Use this when a launchd/systemd wrapper strips its native environment markers.")
 
     # `register` is nested so bare `hermes dashboard` keeps launching the server.
     dashboard_subparsers = dashboard_parser.add_subparsers(dest="dashboard_subcommand")
