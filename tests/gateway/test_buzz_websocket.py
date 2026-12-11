@@ -177,7 +177,7 @@ async def test_websocket_loop_reconnects_when_read_goes_silent(monkeypatch, capl
     task = asyncio.create_task(adapter._websocket_loop())
     try:
         deadline = time.monotonic() + 5.0
-        while len(sockets) < 2 and time.monotonic() < deadline:
+        while (len(sockets) < 2 or len(states) < 2) and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
     finally:
         release_parked_receive.set()
