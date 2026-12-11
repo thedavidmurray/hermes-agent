@@ -85,7 +85,12 @@ def _supervised_claim_owns(db, session_id, claim) -> bool:
                                       int(claim["HERMES_KANBAN_RUN_ID"]))
         if not admitted or not session_id:
             return False
-        root = db.get_conversation_root(session_id)
+        if hasattr(db, "get_conversation_root"):
+            root = db.get_conversation_root(session_id)
+        else:
+            from hermes_cli.kanban_run_steps import _resolve_holder
+            from persistence.sqlite.conversation._store.messages import get_conversation_root
+            root = get_conversation_root(_resolve_holder(db), session_id)
         return root in admitted or session_id in admitted
     except Exception:
         logger.warning("kanban resume ownership check failed for %s (refusing)", session_id, exc_info=True)
@@ -119,8 +124,12 @@ def kanban_resume_refusal(db, session_id: str, *, persistence=None):
     """
     if not session_id:
         return None
-    if _dispatcher_owned_run(db, session_id):
+    if _dispatcher_owned_run(persistence if persistence is not None else db, session_id):
         return None
+    if persistence is None and getattr(db, "is_kanban_owned_session", None) is None:
+        inner = getattr(db, "_store", None)
+        if getattr(getattr(inner, "sessions", None), "is_kanban_owned", None) is not None:
+            persistence = inner
     probe = getattr(db, "is_kanban_owned_session", None) if persistence is None else None
     if persistence is None and probe is None:  # lightweight adaptor DB without the method — cannot classify
         return None

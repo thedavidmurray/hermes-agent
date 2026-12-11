@@ -411,10 +411,30 @@ def _admitted(conn, task_id: str, run_id: int) -> Optional[dict]:
         return None
 
 
+def _resolve_holder(state_db):
+    """Return the SQLite ``StoreHolder`` behind a ``Persistence`` handle (``authority.persistence``),
+    a ``SQLiteStore``, a legacy ``hermes_state.SessionDB``, or a ``StoreHolder`` passed directly."""
+    cur = state_db
+    for _ in range(4):
+        if hasattr(cur, "_read_all") and hasattr(cur, "_execute_write"):
+            return cur
+        if hasattr(cur, "holder") and callable(cur.holder):
+            return cur.holder()
+        nxt = getattr(cur, "_store", None)
+        if nxt is None or nxt is cur:
+            break
+        cur = nxt
+    return cur
+
+
 def resume_plan(board_conn, state_db, source_run_id: int, *, owner_db_path: str) -> ResumePlan:
     """Prove the source run's history and decide what the resume session gets. Raises
     :class:`ResumeEscalation` on an unavailable source, any divergence, or an unsafe step left
     incomplete without a recorded output. Read-only on both stores."""
+    from persistence.sqlite.conversation._store.compression import get_compression_tip
+    from persistence.sqlite.conversation._store.messages import _resume_lineage_ids
+
+    holder = _resolve_holder(state_db)
     src = board_conn.execute("SELECT id, task_id FROM task_runs WHERE id = ?", (source_run_id,)).fetchone()
     if src is None:
         raise ResumeEscalation("resume_source_unavailable")
@@ -422,12 +442,12 @@ def resume_plan(board_conn, state_db, source_run_id: int, *, owner_db_path: str)
     if (not admitted or not admitted.get("session_id") or not admitted.get("db")
             or Path(admitted["db"]).resolve() != Path(owner_db_path).resolve()):
         raise ResumeEscalation("resume_source_unavailable")
-    if state_db.get_session(admitted["session_id"]) is None:
+    if not holder._read_all("SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (admitted["session_id"],)):
         raise ResumeEscalation("resume_source_unavailable")
-    tip = state_db.get_compression_tip(admitted["session_id"]) or admitted["session_id"]
-    lineage = state_db._resume_lineage_ids(tip)
+    tip = get_compression_tip(holder, admitted["session_id"]) or admitted["session_id"]
+    lineage = _resume_lineage_ids(holder, tip)
     marks = ",".join("?" * len(lineage))
-    rows = state_db._read_all(
+    rows = holder._read_all(
         f"SELECT id, session_id, role, message_uid, tool_call_id, tool_calls, active FROM messages "
         f"WHERE session_id IN ({marks}) ORDER BY id", tuple(lineage),
     )
@@ -525,6 +545,13 @@ def seed_resume_session(state_db, new_session_id: str, plan: ResumePlan) -> bool
     Idempotent through ``state_meta['kanban_resume_seed:<sid>']``: a retry that restores the
     already-created session finds the marker and seeds nothing. Returns True when it seeded."""
     from agent.tool_dispatch_helpers import make_tool_result_message
+    from persistence.sqlite.conversation._store.messages import (
+        _clone_message_rows,
+        _insert_message_rows,
+        _tail_rows_after_watermark,
+    )
+
+    holder = _resolve_holder(state_db)
     key = RESUME_SEED_META_PREFIX + new_session_id
     marker = json.dumps({
         "source_run_id": plan.source_run_id, "source_session_id": plan.source_session_id,
@@ -538,15 +565,16 @@ def seed_resume_session(state_db, new_session_id: str, plan: ResumePlan) -> bool
             return False
         inserted = tool_calls = 0
         if plan.clone_row_ids:
-            ids, tool_calls = state_db._tail_rows_after_watermark(
-                conn, f"SELECT id, tool_calls FROM messages WHERE id IN ({','.join('?' * len(plan.clone_row_ids))}) "
+            ids, tool_calls = _tail_rows_after_watermark(
+                holder, conn,
+                f"SELECT id, tool_calls FROM messages WHERE id IN ({','.join('?' * len(plan.clone_row_ids))}) "
                 "ORDER BY id", tuple(plan.clone_row_ids))
-            state_db._clone_message_rows(conn, ids, session_id=new_session_id)
+            _clone_message_rows(holder, conn, ids, session_id=new_session_id)
             inserted = len(ids)
         synthetic = [make_tool_result_message(name, RESUME_NOT_COMPLETED_TEXT, call_id, effect_disposition="none")
                      for call_id, name in plan.synthetic_calls]
         if synthetic:
-            extra, _ = state_db._insert_message_rows(conn, new_session_id, synthetic)
+            extra, _ = _insert_message_rows(holder, conn, new_session_id, synthetic)
             inserted += extra
         conn.execute(
             "UPDATE sessions SET message_count = COALESCE(message_count, 0) + ?, "
@@ -554,12 +582,13 @@ def seed_resume_session(state_db, new_session_id: str, plan: ResumePlan) -> bool
             (inserted, tool_calls, new_session_id))
         conn.execute("INSERT INTO state_meta (key, value) VALUES (?, ?)", (key, marker))
         return True
-    return state_db._execute_write(_do)
+    return holder._execute_write(_do)
 
 
 def resume_seed_marker(state_db, session_id: str) -> Optional[dict]:
     try:
-        raw = state_db.get_meta(RESUME_SEED_META_PREFIX + session_id)
+        holder = _resolve_holder(state_db)
+        raw = holder.get_meta(RESUME_SEED_META_PREFIX + session_id)
         return json.loads(raw) if raw else None
     except Exception:
         return None

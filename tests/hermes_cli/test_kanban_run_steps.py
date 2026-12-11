@@ -28,7 +28,7 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_run_steps as steps
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 
 class Crash(BaseException):
@@ -133,8 +133,8 @@ def _agent(state: SessionDB, session_id: str):
     (home / "logs").mkdir(parents=True, exist_ok=True)
     defs = [{"type": "function", "function": {"name": "stub_write", "description": "side effect",
                                               "parameters": {"type": "object", "properties": {}}}}]
-    with (patch("model_tools.get_tool_definitions", return_value=defs),
-          patch("model_tools.check_toolset_requirements", return_value={}),
+    with (patch("tools.schemas.get_tool_definitions", return_value=defs),
+          patch("tools.schemas.check_toolset_requirements", return_value={}),
           patch("agent.process_bootstrap.OpenAI"),
           patch("run_agent._hermes_home", home),
           patch("agent.model_metadata.fetch_model_metadata", return_value={})):
@@ -147,7 +147,8 @@ def _agent(state: SessionDB, session_id: str):
     agent.save_trajectories = False
     if state.get_session(session_id) is None:
         state.create_session(session_id=session_id, source="kanban", model="test/model")
-    agent._session_db, agent._session_db_created, agent.session_id = state, True, session_id
+    agent._session_db = agent.persistence = state._store
+    agent._session_db_created, agent.session_id = True, session_id
     agent._last_flushed_db_idx, agent._flushed_db_message_ids = 0, set()
     agent._flushed_db_message_session_id, agent._persist_disabled = None, False
     return agent
@@ -169,7 +170,7 @@ def _text_response(text):
 
 def _run(agent, responses, tool, prompt="work kanban task", history=None):
     agent.client.chat.completions.create.side_effect = responses
-    with (patch("model_tools.handle_function_call", side_effect=tool),
+    with (patch("tools.calls.handle_function_call", side_effect=tool),
           patch.object(agent, "_persist_session"), patch.object(agent, "_save_trajectory"),
           patch.object(agent, "_cleanup_task_resources")):
         return agent.run_conversation(prompt, conversation_history=history)
@@ -239,7 +240,7 @@ def _resume_claim(conn, tid, tmp_path, monkeypatch, session_id="s-run2"):
             _seed_resume(authority, SimpleNamespace(session_id=session_id), params, context,
                          str((tmp_path / "state.db").resolve()))
             seeded = True
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             seeded = exc
     return task, run, state, seeded
 
@@ -259,7 +260,7 @@ def test_crash_after_n_steps_resumes_without_rerunning_tools(conn, flag_on, stat
         ("llm_turn", "completed"), ("tool_call", "completed"),
         ("llm_turn", "completed"), ("tool_call", "completed"), ("llm_turn", "started")]
     assert [r["seq"] for r in rows] == [1, 2, 3, 4, 5]
-    uids = {m["message_uid"] for m in state_db._read_all("SELECT message_uid FROM messages WHERE session_id='s-run1'")}
+    uids = {m["message_uid"] for m in steps._resolve_holder(state_db)._read_all("SELECT message_uid FROM messages WHERE session_id='s-run1'")}
     for r in rows[:4]:
         assert r["output_ref"].startswith("state:s-run1/") and r["output_ref"].rsplit("/", 1)[1] in uids
     assert {r["replay_class"] for r in rows if r["kind"] == "tool_call"} == {"unsafe"}
@@ -320,7 +321,7 @@ def test_unsafe_started_escalates_and_unblock_starts_fresh(conn, flag_on, state_
         ("tool:c1", "completed"), ("tool:c2", "started")]
 
     _, _run2, state2, seeded = _resume_claim(conn, tid, tmp_path, monkeypatch)
-    assert isinstance(seeded, RuntimeStoreError) and str(seeded) == "kanban_resume_escalated"
+    assert isinstance(seeded, AuthorityRefusal) and str(seeded) == "kanban_resume_escalated"
     task = kb.get_task(conn, tid)
     assert task.status == "blocked" and task.block_kind == "needs_input"
     ev = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND kind='resume_escalated'", (tid,)).fetchone()
@@ -347,7 +348,7 @@ def test_safe_started_gets_synthetic_result(conn, flag_on, state_db, tmp_path, m
 
     _, _run2, state2, seeded = _resume_claim(conn, tid, tmp_path, monkeypatch)
     assert seeded is True
-    rows = state2._read_all("SELECT tool_call_id, effect_disposition, content FROM messages "
+    rows = steps._resolve_holder(state2)._read_all("SELECT tool_call_id, effect_disposition, content FROM messages "
                             "WHERE session_id='s-run2' AND role='tool' ORDER BY id")
     assert [(r["tool_call_id"], r["effect_disposition"]) for r in rows][-1] == ("c2", "none")
     assert "did not complete" in rows[-1]["content"]
@@ -386,7 +387,7 @@ def test_divergence_escalates(conn, flag_on, state_db, tmp_path, monkeypatch, ta
     conn.execute(f"UPDATE run_steps SET {tamper} = ? WHERE run_id = ? AND step_key = 'tool:c1'", (value, run1))
     conn.commit()
     _, _, state2, seeded = _resume_claim(conn, tid, tmp_path, monkeypatch)
-    assert isinstance(seeded, RuntimeStoreError)
+    assert isinstance(seeded, AuthorityRefusal)
     ev = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND kind='resume_escalated'", (tid,)).fetchone()
     assert json.loads(ev[0])["cause"].startswith(f"resume_diverged: run {run1} step 2 stub_write")
     assert kb.get_task(conn, tid).status == "blocked"

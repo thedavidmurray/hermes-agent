@@ -178,18 +178,20 @@ def _seed_resume(authority, ref, params, context, owner_db):
     """A supervised resume (spec §3): prove the source run's history and seed this run's still-empty
     session from it, once. Unproven history or an unsafe step left incomplete blocks the card
     ``needs_input`` instead, and the attempt never reaches admission."""
+    from gateway.session_persistence import authority_persistence
     from hermes_cli import kanban_run_steps as steps
     from hermes_cli.kanban_db_connect import connect_closing
-    if steps.resume_seed_marker(authority.db, ref.session_id) is not None:
+    store = authority_persistence(authority) if hasattr(authority, 'persistence') else authority.db
+    if steps.resume_seed_marker(store, ref.session_id) is not None:
         return  # a retry of an attempt that already seeded this session
     source = int(context['resume_of_run_id'])
     with connect_closing(Path(context['db'])) as conn:
         try:
-            plan = steps.resume_plan(conn, authority.db, source, owner_db_path=owner_db)
+            plan = steps.resume_plan(conn, store, source, owner_db_path=owner_db)
         except steps.ResumeEscalation as esc:
             steps.escalate_resume(conn, params['task_id'], params['run_id'], source, esc)
-            raise RuntimeStoreError('kanban_resume_escalated') from esc
-    steps.seed_resume_session(authority.db, ref.session_id, plan)
+            raise AuthorityRefusal('kanban_resume_escalated') from esc
+    steps.seed_resume_session(store, ref.session_id, plan)
 
 
 def bind_worker_context(frame):
@@ -469,7 +471,7 @@ def _run_task_turns(agent, frame, history, context):
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
     if context.get('resume_of_run_id') is not None:
         from hermes_cli.kanban_run_steps import resume_note, resume_seed_marker
-        marker = resume_seed_marker(agent._session_db, agent.session_id)
+        marker = resume_seed_marker(getattr(agent, 'persistence', None) or agent._session_db, agent.session_id)
         if marker:
             prompt = resume_note(marker) + '\n\n' + prompt
     result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
