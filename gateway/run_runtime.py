@@ -671,9 +671,18 @@ def _native_recovery_bindings(runner, authority):
         if (store := authority_persistence(authority)) is None:
             raise StoreUnavailable(f'no storage handle for {authority.profile_id}')
         pending = store.admissions.pending_targets(statuses=frozenset({'queued', 'unknown'}))
+        # Only bind sessions whose pending admissions actually carry native_text_v1 payloads;
+        # local Kanban dispatches (payload={"text": ...}) are not native text admissions.
+        native_pending = {
+            sid for sid in pending
+            if any(
+                isinstance(row.get('payload'), dict) and 'native_text_v1' in row['payload']
+                for row in store.admissions.list_for_target(sid)
+            )
+        } if hasattr(store.admissions, 'list_for_target') else pending
         bindings = [(owner, origin, runner._adapter_for_source(origin))
                     for entry in runner.session_store.list_sessions() if entry.origin is not None
-                    for owner in [authority.logical_owner(entry.session_id)] if owner in pending
+                    for owner in [authority.logical_owner(entry.session_id)] if owner in native_pending
                     for origin in [recovered_native_source(runner, authority, entry, owner)]]
     return pending, bindings
 
