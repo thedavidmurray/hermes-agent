@@ -178,6 +178,7 @@ async def operation(authority, name, params, actor=None):
         request_id = cron_request_id(params['job_id'], params['request_id'])
         sid = local_session_id(authority.profile_id, actor.subject, request_id)
         rows = await asyncio.to_thread(authority_persistence(authority).admissions.list, session_id=sid, pending_only=False)
+        require_serving(authority)  # recheck after offloaded read
         from gateway.owner_identity import same_owner
         row = next((r for r in rows if r.request_id == request_id and same_owner(r.principal_id, actor.subject)), None)
         if row is None:
@@ -225,12 +226,14 @@ async def operation(authority, name, params, actor=None):
     # row's saved result), so slow storage delays the poll, never the owner loop.
     row, saved = await asyncio.to_thread(_read_admission, authority_persistence(authority), params['admission_id'],
                                          name == 'status')
+    require_serving(authority)  # recheck after offloaded read
     from gateway.owner_identity import same_owner
     if row is None or row['target_session_id'] != ref.session_id or not same_owner(row['principal_id'], actor.subject):
         raise AuthorityRefusal('permission_denied')
     if name == 'cancel':
         if row['status'] == 'queued':
             row = await authority.cancel_or_claimed(actor, ref, row['admission_id']) or {'status': 'terminal'}
+            require_serving(authority)  # recheck after cancel_or_claimed
         if row['status'] == 'started':
             # The claim commits before execute() registers its event; latching the
             # cancellation on the admission here means that window cannot lose it.
