@@ -1977,6 +1977,16 @@ def _dispatch_lane_task(
         # Force-load sdlc-review; the kanban lifecycle is already in every
         # worker's system prompt via KANBAN_GUIDANCE.
         claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
+    # Check the real skill resolver in the assigned profile and resolved workspace,
+    # not filesystem globs or the dispatcher's own catalog. A deterministic missing
+    # pin is a capability block, NOT an infrastructure failure or crash to retry.
+    from hermes_cli.kanban_skill_preflight import pinned_skill_error
+    skill_error = pinned_skill_error(claimed.assignee, claimed.skills, str(workspace))
+    if skill_error:
+        if _kb.block_task(conn, claimed.id, kind="capability", reason=skill_error,
+                          expected_run_id=claimed.current_run_id):
+            result.auto_blocked.append(claimed.id)
+        return False
     try:
         pid = _call_spawn_fn(spawn_fn if spawn_fn is not None else _default_spawn, claimed, str(workspace), board)
         if pid:

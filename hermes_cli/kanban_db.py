@@ -1260,6 +1260,14 @@ def create_task(
         if board_default:
             workspace_path = str(board_default)
 
+    # Shared kernel boundary covers tools, CLI and other create surfaces. Reject,
+    # rather than quietly creating a card that cannot ever start. Idempotent
+    # lookups above still return the existing card unchanged.
+    from hermes_cli.kanban_skill_preflight import pinned_skill_error
+    skill_error = pinned_skill_error(assignee, skills_list, workspace_path or project_repo)
+    if skill_error:
+        raise ValueError(skill_error)
+
     # Retry once on the extremely unlikely id collision.
     for attempt in range(2):
         task_id = _new_task_id()
