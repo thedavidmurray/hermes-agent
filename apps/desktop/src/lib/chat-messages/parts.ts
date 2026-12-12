@@ -1,4 +1,5 @@
 import { mediaDisplayLabel, mediaMarkdownHref } from '@/lib/media'
+import { stripRuntimeStatusLines } from '@/lib/speech-text'
 
 import type { ChatMessage, ChatMessagePart } from './types'
 
@@ -302,8 +303,12 @@ export function mediaTagValues(text: string): string[] {
     })
 }
 
+/** A reply part with its MEDIA tags rendered; the raw text rides along as `mediaSource`,
+ *  as on a streamed part, so a later delta or a live row adopting it re-renders from the source. */
 export function assistantTextPart(text: string, timestamp?: number): ChatMessagePart {
-  return textPart(renderMediaTags(text), timestamp)
+  const rendered = renderMediaTags(text)
+
+  return rendered === text ? textPart(text, timestamp) : { ...textPart(rendered, timestamp), mediaSource: text }
 }
 
 export function partsText(parts: ChatMessagePart[]): string {
@@ -325,6 +330,61 @@ export function lastTextPartText(message: ChatMessage): string {
   }
 
   return ''
+}
+
+/**
+ * The durable backend rows a bubble shows: its own row (the first it folds) and the row each text
+ * part came from. A folded assistant bubble spans several rows, and two reads of one transcript can
+ * fold a turn at different rows (a history page cut by its row limit), so a bubble is identified by
+ * any row it shows, never by its first row alone.
+ */
+export function messageRowIds(message: ChatMessage): number[] {
+  const ids = [message.rowId, ...message.parts.map(part => (part.type === 'text' ? part.sourceRowId : undefined))]
+
+  return ids.filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+}
+
+/**
+ * The sessions of the ACTIVE stored rows a bubble shows text from (`''` when a row names none),
+ * or null for a bubble with no stored text row (live, optimistic). Compaction-archived rows are
+ * left out, so a pre-compression turn read with `include_compacted` yields `[]`.
+ */
+export function branchRowSessions(message: ChatMessage): null | string[] {
+  const stored = message.parts.filter(part => part.type === 'text' && part.sourceRowId !== undefined)
+
+  if (!stored.length) {
+    return null
+  }
+
+  return stored.flatMap(part => (part.type === 'text' && !part.sourceRowArchived ? [part.sourceSessionId ?? ''] : []))
+}
+
+/** The physical session of a transcript's newest stored row: a rotated lineage's current segment. */
+export function transcriptTipSession(messages: readonly ChatMessage[]): null | string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const parts = messages[index].parts
+
+    for (let partIndex = parts.length - 1; partIndex >= 0; partIndex -= 1) {
+      const part = parts[partIndex]
+
+      if (part.type === 'text' && part.sourceSessionId) {
+        return part.sourceSessionId
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Whether a message-level Branch can cut at a bubble (`branchRowSessions`). The authority branches
+ * only through an active row of the chat's current physical session (`_branch_boundary`), so a
+ * reply made only of compaction-archived rows, or only of an ancestor segment's rows after a
+ * rotating compression (`tip` names the current segment), has nothing it can branch through. A
+ * live bubble, a row of unknown session, or an unknown tip keeps Branch.
+ */
+export function branchableAt(sessions: null | readonly string[], tip: null | string): boolean {
+  return sessions === null || sessions.some(session => !session || !tip || session === tip)
 }
 
 export function chatMessageText(message: ChatMessage): string {
@@ -357,16 +417,19 @@ export interface UnspokenTurnSpeech {
  * turn (assistant bubbles after the last user message) instead. Hidden user
  * rows count: a widget intent (`display_kind: hidden`) is a real turn for the
  * agent even though no bubble renders. A slice with no user row (mid-turn
- * interims only) still collects those assistants.
+ * interims only) still collects those assistants. A user row `continuesTurn` accepts (a voice
+ * aside the gateway ran as its own follow-up turn) is not a boundary: the answer before it was
+ * never heard either.
  */
 export function collectUnspokenTurnSpeech(
   messages: ChatMessage[],
-  lastSpokenId: string | null
+  lastSpokenId: string | null,
+  continuesTurn: (message: ChatMessage) => boolean = () => false
 ): UnspokenTurnSpeech | null {
   let spokenIndex = lastSpokenId ? messages.findLastIndex(m => m.id === lastSpokenId) : -1
 
   if (spokenIndex < 0) {
-    const lastUser = messages.findLastIndex(m => m.role === 'user')
+    const lastUser = messages.findLastIndex(m => m.role === 'user' && !continuesTurn(m))
 
     if (lastUser >= 0) {
       spokenIndex = lastUser
@@ -383,7 +446,8 @@ export function collectUnspokenTurnSpeech(
     }
 
     pending = Boolean(message.pending)
-    const text = chatMessageText(message).trim()
+    // An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken.
+    const text = stripRuntimeStatusLines(chatMessageText(message)).trim()
 
     if (!text) {
       continue
@@ -631,11 +695,59 @@ export function appendReasoningPart(parts: ChatMessagePart[], delta: string, tim
   return appendStreamPart(parts, 'reasoning', delta, timestamp).parts
 }
 
-export function appendAssistantTextPart(
+/**
+ * `delta` less what the tail part's adopted stored reply already shows, and the
+ * parts after that. A stamped delta is placed by its segment `offset`, so a
+ * chunk past one the reconnect lost is still recognised as covered; an
+ * unstamped one is matched against the covered raw text.
+ */
+function consumeStoredTail(
   parts: ChatMessagePart[],
   delta: string,
-  timestamp?: number
+  offset?: number
+): { delta: string; parts: ChatMessagePart[] } {
+  const tail = parts.at(-1)
+
+  if (tail?.type !== 'text' || !tail.storedTail) {
+    return { delta, parts }
+  }
+
+  const { storedTail: covered, ...plain } = tail
+  const keep = (text: string) => [...parts.slice(0, -1), text ? { ...tail, storedTail: { ...covered, text } } : plain]
+
+  if (offset !== undefined) {
+    const left = covered.end - (offset + delta.length)
+
+    return {
+      delta: delta.slice(Math.max(0, covered.end - offset)),
+      parts: keep(left > 0 ? covered.text.slice(-left) : '')
+    }
+  }
+
+  const rest = covered.text.startsWith(delta) ? covered.text.slice(delta.length) : ''
+
+  // A delta that diverges from the stored reply is new text: it applies whole.
+  const unseen = covered.text.startsWith(delta)
+    ? ''
+    : delta.startsWith(covered.text)
+      ? delta.slice(covered.text.length)
+      : delta
+
+  return { delta: unseen, parts: keep(rest) }
+}
+
+export function appendAssistantTextPart(
+  streamParts: ChatMessagePart[],
+  streamDelta: string,
+  timestamp?: number,
+  offset?: number
 ): ChatMessagePart[] {
+  const { delta, parts } = consumeStoredTail(streamParts, streamDelta, offset)
+
+  if (!delta) {
+    return parts
+  }
+
   const { index, parts: next } = appendStreamPart(parts, 'text', delta, timestamp)
   const part = next[index]
 
