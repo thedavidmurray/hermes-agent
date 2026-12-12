@@ -8,6 +8,7 @@ survives a wedged wait, and ``on_timeout`` kills the process tree.
 
 from __future__ import annotations
 
+import threading
 import time
 from types import SimpleNamespace
 
@@ -17,7 +18,7 @@ import terminal_backends.environment as base_mod
 
 def test_execute_returns_when_wait_loop_never_returns(monkeypatch):
     """A wedged inner wait cannot hold execute() past timeout + grace."""
-    monkeypatch.setattr(base_mod, "_EXECUTE_WAIT_BOUND_GRACE_S", 0.05)
+    monkeypatch.setattr(LocalEnvironment, "_wait_cleanup_grace_s", 0.05)
 
     env = LocalEnvironment()
     fake_proc = SimpleNamespace(pid=424242)
@@ -45,6 +46,51 @@ def test_execute_returns_when_wait_loop_never_returns(monkeypatch):
     assert "timed out" in result["output"].lower()
     assert ("kill", fake_proc) in killed
     assert ("tree", 424242) in killed
+
+
+def test_local_cleanup_budget_exceeds_remote_default():
+    assert base_mod.BaseEnvironment._wait_cleanup_grace_s == 2.0
+    assert LocalEnvironment._wait_cleanup_grace_s >= 5.2
+
+
+def test_bounded_local_cleanup_is_not_abandoned(monkeypatch, caplog):
+    """Local's legal kill/reap/drain budget must finish before the outer backstop."""
+    monkeypatch.setattr(LocalEnvironment, "init_session", lambda self: None)
+    env = LocalEnvironment()
+    proc = SimpleNamespace(pid=None, poll=lambda: None)
+    monkeypatch.setattr(env, "_run_bash", lambda *a, **k: proc)
+    monkeypatch.setattr(env, "_update_cwd", lambda _result, **_k: None)
+    cleanup_done = threading.Event()
+    pause = threading.Event()
+    kills = []
+
+    class Drain:
+        def join(self, timeout):
+            pause.wait(timeout)
+            cleanup_done.set()
+
+    def start_drain(_proc, output, _stop):
+        output.append("partial output before deadline\n")
+        return Drain()
+
+    def kill(_proc):
+        kills.append(_proc)
+        pause.wait(3.2)
+
+    monkeypatch.setattr(base_mod, "_start_drain_thread", start_drain)
+    monkeypatch.setattr(env, "_kill_process", kill)
+    try:
+        result = env.execute("pending command", timeout=1)
+        completed_at_return = cleanup_done.is_set()
+    finally:
+        assert cleanup_done.wait(10)
+
+    assert completed_at_return
+    assert kills == [proc]
+    assert result["returncode"] == 124
+    assert result["hermes_timed_out"] is True
+    assert "partial output before deadline" in result["output"]
+    assert not any("worker abandoned" in record.message for record in caplog.records)
 
 
 def test_execute_parent_interrupt_still_kills_wait_on_deadline_worker(monkeypatch):

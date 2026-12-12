@@ -1461,6 +1461,8 @@ class LocalEnvironment(BaseEnvironment):
     is_local = True
     # A subclass that confines its commands (a sandbox) sets this False: see BaseEnvironment.
     uses_host_filesystem = True
+    # TERM (1s) + KILL (2s) + reap (0.2s) + output drain (2s).
+    _wait_cleanup_grace_s = 7.0
 
     def _additional_profile_scoped_passthrough_names(self) -> tuple[str, ...]:
         """First-party ``BUZZ_*`` names present in the env, excluded from the shared

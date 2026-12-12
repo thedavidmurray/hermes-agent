@@ -213,6 +213,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     long-lived process surface (``start_process`` / ``attach_process`` / ``stop_process``,
     ``base_processes``)."""
 
+    # Local teardown can use the full TERM/KILL/reap/drain budget; remote backends
+    # retain the shorter default backstop.
+    _wait_cleanup_grace_s = _EXECUTE_WAIT_BOUND_GRACE_S
+
     # How execute() hands stdin to _run_bash: "pipe" (process stdin, default),
     # "payload" (passed through as stdin_data; the backend transports it via its
     # SDK -- Modal/managed Modal stream it, Daytona/Vercel stage a file) or
@@ -791,7 +795,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             bound_s = float(effective_timeout)
         except (TypeError, ValueError):
             bound_s = 120.0  # a non-numeric timeout must not disable the backstop
-        bound_s += _EXECUTE_WAIT_BOUND_GRACE_S
+        bound_s += self._wait_cleanup_grace_s
 
         try:
             bounded = run_bounded_sync(
