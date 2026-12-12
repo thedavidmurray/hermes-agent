@@ -623,7 +623,14 @@ def gateway_lifecycle_block(
         # Local backend only: the command shares this process's PID namespace, and the probe above
         # proved this process IS the supervised gateway (#149944).
         gateway_pid=os.getpid() if env_type == "local" else None,
-        read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
+        # The scanner already reads local files with its own regular-file/size checks.
+        # A local miss is not a remote path: falling back to env.execute here can
+        # launch dozens of shells for data strings in JS bundles, or leave a backend
+        # read running after the outer guard deadline. Keep that reader remote-only.
+        read_remote_script=(
+            None if env_type == "local" else
+            lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES)
+        ),
     )
     if unsafe and refusal:
         # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,

@@ -44,7 +44,7 @@ def stubbed_pipeline(monkeypatch):
 
 
 def test_wedged_pre_execution_guard_returns_bounded_error_without_running(monkeypatch, stubbed_pipeline):
-    """A stalled identity probe returns a retryable error within the deadline; the command does not run."""
+    """A stalled guard returns an unattributed error within the deadline without running."""
 
     def _wedged_probe(*_a, **_k):
         time.sleep(1)
@@ -58,6 +58,9 @@ def test_wedged_pre_execution_guard_returns_bounded_error_without_running(monkey
     assert elapsed < 0.5, f"pre-execution guard wedged terminal_tool for {elapsed:.2f}s"
     assert result["status"] == "error"
     assert "did not finish" in result["error"]
+    assert "stage unknown" in result["error"]
+    assert "process-identity probe wedged" not in result["error"]
+    assert "Do not retry unchanged" in result["error"]
     assert stubbed_pipeline == [], "a guard with no verdict must not fail open into execution"
 
 

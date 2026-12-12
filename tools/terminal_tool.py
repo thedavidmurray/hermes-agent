@@ -1761,7 +1761,8 @@ def terminal_tool(
             if bounded_guard.timed_out:
                 raise _Rejected(_error_json(
                     f"Terminal pre-execution guard did not finish within {guard_timeout}s "
-                    "(process-identity probe wedged); the command was not run. Retry the call.",
+                    "(guard stage unknown); the command was not run. "
+                    "Do not retry unchanged; inspect the gateway logs for the stalled guard.",
                     status="error",
                 ))
             # Pre-exec security checks (floors + dangerous command detection);
