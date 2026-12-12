@@ -146,7 +146,8 @@ _WS_ANSWER_METHODS = frozenset({"clarify.lock"})
 
 def _answers_open_request(req: Any) -> bool:
     from tui_gateway.server_requests import is_response_frame
-    return isinstance(req, dict) and (req.get("method") in _WS_ANSWER_METHODS or is_response_frame(req))
+    method = req.get("method") if isinstance(req, dict) else None
+    return isinstance(req, dict) and ((isinstance(method, str) and method in _WS_ANSWER_METHODS) or is_response_frame(req))
 
 # Per-token streaming frames (STREAMING_EVENT_TYPES) are coalesced: buffered and flushed as a batch on
 # a short timer instead of waking the loop once per token (each wakeup competes with the agent turn for
@@ -278,16 +279,20 @@ class WSTransport:
         """The WebSocket this transport writes to (what sign-out tracks a browser tab by)."""
         return self._ws
 
-    async def write_async(self, obj: dict) -> bool:
-        """Send from the owning loop; awaits until the frame is on the wire. Buffered tokens are flushed
-        ahead of it in the SAME batch so nothing slips between."""
+    async def write_async(self, obj: dict, *, reply_method: str | None = None) -> bool:
+        """Send from the owning loop; preserve the public boolean result for external callers."""
+        sent, _ = await self._write_async_outcome(obj, reply_method=reply_method)
+        return sent
+
+    async def _write_async_outcome(self, obj: dict, *, reply_method: str | None = None) -> tuple[bool, bool]:
+        """Return (sent, quiet_peer_disconnect) for this call only, never another queued writer."""
         if self._closed:
-            return False
+            return False, False
         with self._token_lock:
             batch, self._pending_tokens = self._pending_tokens, []
             batch.append(serialize_frame(obj, self._peer, _log))
-        await self._safe_send_many(batch)
-        return not self._closed
+        quiet_disconnect = await self._safe_send_many(batch, reply_method=reply_method)
+        return not self._closed, quiet_disconnect
 
     async def write_many_async(self, frames: list[dict]) -> bool:
         """``write_async`` for an ordered batch: buffered tokens, then *frames*, in one send batch."""
@@ -305,16 +310,16 @@ class WSTransport:
         return not self._closed
 
     async def _safe_send_many(self, lines: list[str], *, is_current: Callable[[], bool] | None = None,
-                              unguarded_prefix: int = 0) -> None:
-        """Send one indivisible batch of pre-serialized frames in wire order."""
+                              unguarded_prefix: int = 0, reply_method: str | None = None) -> bool:
+        """Send one indivisible batch; return True only for this call's quiet peer disconnect."""
         async with self._send_lock:
             if self._closed:
-                return
+                return False
             for index, line in enumerate(lines):
                 if self._closed:
-                    return
+                    return False
                 if is_current is not None and index >= unguarded_prefix and not is_current():
-                    return
+                    return False
                 payload = _sanitize_ws_text(line)
                 try:
                     await asyncio.wait_for(self._ws.send_text(payload), timeout=_WS_SEND_DEADLINE_S)
@@ -327,7 +332,7 @@ class WSTransport:
                     _log.warning("ws send deadline exceeded (socket stalled, loop responsive) peer=%s deadline=%ss — closing",
                                  self._peer, _WS_SEND_DEADLINE_S)
                     self._loop.create_task(self._close_socket(1011, "send deadline"))
-                    return
+                    return False
                 except UnicodeEncodeError as exc:
                     # A single illegal UTF-8 frame (lone surrogate) must not tear down the socket.
                     _log.warning("ws send skipped invalid utf-8 frame peer=%s error=%s", self._peer, exc)
@@ -335,8 +340,20 @@ class WSTransport:
                 except Exception as exc:
                     # Latch while holding the writer lock so queued batches observe the failure first.
                     self._closed = True
+                    # Only the reply at the end of the batch is quiet, not buffered events,
+                    # ready frames or durable-write acknowledgements.
+                    if (index == len(lines) - 1 and isinstance(reply_method, str)
+                            and reply_method not in {"worker.persist", "prompt.receipt", "gateway.ping"}
+                            and _WebSocketDisconnect is not Exception and isinstance(exc, _WebSocketDisconnect)
+                            and getattr(exc, "code", None) in {1000, 1001, 1005, 1006}
+                            and not str(exc) and not getattr(exc, "reason", "")):
+                        frame = json.loads(line)
+                        _log.info("peer gone before reply peer=%s id=%s method=%s",
+                                  self._peer, frame.get("id"), reply_method)
+                        return True
                     _log.warning("ws send failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
-                    return
+                    return False
+        return False
 
     def close(self) -> None:  # loop thread (handle_ws finally), so the TimerHandle is safe
         self._closed = True
@@ -439,7 +456,7 @@ async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any
             return await asyncio.to_thread(server.dispatch, req, transport)
         resp = await authority_connection.dispatch(req)
         actor = authority_connection.actor
-        if (_is_unknown_method(resp) and req_method in server._methods
+        if (_is_unknown_method(resp) and isinstance(req_method, str) and req_method in server._methods
                 and legacy_fallback_allowed(actor, req_method)):
             # Session verbs live on the authority; everything else the sidecar still
             # registers (pet, wake word, connectors) keeps its legacy handler. A legacy
@@ -550,14 +567,16 @@ class _WSDispatchLanes:
         if not self.send_failed.done():
             self.send_failed.set_result(None)
 
-    async def reply(self, frame: dict, reason: str, msg: str, *args: Any) -> None:
+    async def reply(self, frame: dict, reason: str, msg: str, *args: Any, method: str | None = None) -> None:
         """write_async; on failure record *reason* (never over a stall), log *msg* and raise _SendFailed."""
         assert self.transport is not None
-        if not await self.transport.write_async(frame):
+        sent, quiet_disconnect = await self.transport._write_async_outcome(frame, reply_method=method)
+        if not sent:
             if not self.lane_stalled:
                 self.disconnect_reason = reason
             self.send_failures += 1
-            _log.warning(msg, *args)
+            if not quiet_disconnect:
+                _log.warning(msg, *args)
             raise _SendFailed
 
     @staticmethod
@@ -584,7 +603,8 @@ class _WSDispatchLanes:
             return
         if resp is not None:
             await self.reply(resp, "send_failed_after_response",
-                             "ws response send failed peer=%s id=%s method=%s", self.peer, req_id, req_method)
+                             "ws response send failed peer=%s id=%s method=%s", self.peer, req_id, req_method,
+                             method=req_method)
 
     # -- lanes -------------------------------------------------------------------------------------
 
@@ -679,7 +699,7 @@ class _WSDispatchLanes:
         while (req := await self._next_request()) is not self.stop:
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
-            if req_method in _WS_CONCURRENT_READ_METHODS:
+            if isinstance(req_method, str) and req_method in _WS_CONCURRENT_READ_METHODS:
                 task = asyncio.create_task(self._dispatch_concurrent_read(req))
                 self.concurrent_reads.add(task)
                 task.add_done_callback(self._finish_concurrent_read)
@@ -719,7 +739,7 @@ class _WSDispatchLanes:
             await self.dispatch_one(req)
             return
         method = req.get("method") if isinstance(req, dict) else None
-        if method in _WS_CONTROL_METHODS:
+        if isinstance(method, str) and method in _WS_CONTROL_METHODS:
             # Sorted onto the control lane by the READER, before the serial queue: a frame parked
             # in ``pending`` behind the handler the serial lane is inside is exactly what the
             # caller's request deadline kills. Past the control bound the reader parks on
@@ -727,7 +747,7 @@ class _WSDispatchLanes:
             # order among control verbs instead of spilling ahead onto the serial lane.
             await self.bounded_park(self.control_pending.put(req), "control_pending.put")
             return
-        if method in _WS_CONCURRENT_READ_METHODS:
+        if isinstance(method, str) and method in _WS_CONCURRENT_READ_METHODS:
             # A read past the waiting cap parks the reader, as the serial lane did; released
             # when its task ends (a read cancelled before it ran releases it too).
             await self.bounded_park(self.read_admission.acquire(), "read_admission.acquire")
