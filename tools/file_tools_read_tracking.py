@@ -27,6 +27,8 @@ from typing import Any
 import stat
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from tools.file_state import _evict_oldest
 from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
@@ -66,6 +68,23 @@ class _PerAgentTracker(dict):
 
 _read_tracker_lock = threading.Lock()
 _read_tracker: dict = _PerAgentTracker()
+
+# Model-facing stubs refer to conversation history, which scripts cannot access.
+_programmatic_read = ContextVar("programmatic_file_read", default=False)
+
+
+@contextmanager
+def programmatic_file_read():
+    """Return actual read data within this RPC dispatch, not conversational stubs."""
+    token = _programmatic_read.set(True)
+    try:
+        yield
+    finally:
+        _programmatic_read.reset(token)
+
+
+def is_programmatic_file_read() -> bool:
+    return _programmatic_read.get()
 
 # Consecutive patch failures per (task_id, resolved_path); escalates the hint
 # when the model keeps failing the same file. Reset on a successful patch.
