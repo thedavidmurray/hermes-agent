@@ -340,13 +340,18 @@ def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[s
     raw = scope_terminal_cwd().strip()
     candidate = os.path.expanduser(raw) if raw else ""
     if candidate and os.path.isdir(candidate):
-        return candidate
+        return candidate, missing
     # A completed worker's workspace may be removed while its process is still alive.
     # Resolve this rung lazily so a valid session cwd never depends on process cwd.
     try:
         candidate = os.getcwd()
     except FileNotFoundError:
-        return staging_dir
+        return staging_dir, missing
     if os.path.isdir(candidate):
-        return candidate
-    return staging_dir
+        return candidate, missing
+    return staging_dir, missing or candidate or _LAUNCH_DIR_LABEL
+
+
+def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
+    """The directory half of :func:`_child_cwd_ladder`."""
+    return _child_cwd_ladder(mode, staging_dir, task_id)[0]
