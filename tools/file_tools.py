@@ -513,7 +513,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
             f"Use offset={end_line + 1} to continue reading "
             f"(showing {offset}-{min(end_line, total_lines)} of {total_lines} lines)")
     max_chars = _get_max_read_chars()
-    if len(result_dict["content"]) > max_chars and not is_programmatic_read():
+    if len(result_dict["content"]) > max_chars and not is_programmatic_file_read():
         _apply_char_budget(result_dict, result_dict["content"], offset, total_lines, max_chars)
     if result_dict["content"]:
         rendered = result_dict["content"]
@@ -523,7 +523,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         redacted = result_dict["content"] != rendered
     else:
         redacted = False
-    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read()))
+    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_file_read()))
     if (offset == 1 and not result_dict["truncated"] and not redacted
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # The whole document was shown, so a text-authorable format (.ipynb)
@@ -662,7 +662,7 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     if block_error:
         return tool_error(block_error)
     if _file_ops_uses_host_paths(_get_file_ops(task_id)) and os.path.isdir(resolved):
-        cell = is_programmatic_read()  # a cell gets every entry; the model's table keeps to the read budget
+        cell = is_programmatic_file_read()  # a cell gets every entry; the model's table keeps to the read budget
         listing = directory_listing(str(resolved), structured=cell, max_chars=None if cell else _get_max_read_chars())
         return json.dumps(listing, ensure_ascii=False)
     return None
@@ -768,7 +768,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         file_size = result_dict.get("file_size", 0)
         max_chars = _get_max_read_chars()
         # A cell's read is consumed by code (only what it prints enters context): no char budget.
-        if len(result.content or "") > max_chars and not is_programmatic_read():
+        if len(result.content or "") > max_chars and not is_programmatic_file_read():
             result.content = _apply_char_budget(
                 result_dict, result.content or "", offset,
                 result_dict.get("total_lines", "unknown"), max_chars)
@@ -779,7 +779,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
             redacted = result.content != unredacted
             result_dict["content"] = result.content
-        result_dict.update(cell_read_fields(result.content, is_programmatic_read()))
+        result_dict.update(cell_read_fields(result.content, is_programmatic_file_read()))
 
         if result.content:
             conflicts = count_conflict_blocks(result.content)
@@ -1188,7 +1188,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.
         result_dict = result.to_dict(densify=True)
-        if is_programmatic_read() and not result_dict.get("error"):
+        if is_programmatic_file_read() and not result_dict.get("error"):
             if target == "files":
                 result_dict.setdefault("files", [])
             elif target == "content" and output_mode == "content":
@@ -1217,7 +1217,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                 f"Results truncated. Use offset={offset + limit} to see more, "
                 "or narrow with a more specific pattern or file_glob."
             )
-        elif target == "content" and offset == 0 and not is_programmatic_read():
+        elif target == "content" and offset == 0 and not is_programmatic_file_read():
             _note_search_complete(_get_file_ops(task_id), result, result_dict,
                                   pattern=pattern, path=path, file_glob=file_glob, output_mode=output_mode,
                                   task_id=task_id)
