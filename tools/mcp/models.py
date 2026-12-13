@@ -267,6 +267,10 @@ def _get_lifecycle_seconds(config: dict, key: str) -> Optional[float]:
     raw = config.get(key)
     if raw is None and isinstance(config.get("lifecycle"), dict):
         raw = config["lifecycle"].get(key)
+    if raw is None and key == "idle_timeout_seconds" and config.get("command") and not config.get("url"):
+        env_raw = os.environ.get("HERMES_MCP_STDIO_IDLE_TIMEOUT_SECONDS")
+        if env_raw is not None and env_raw.strip() != "":
+            raw = env_raw
     if raw is None:
         return None
     try:

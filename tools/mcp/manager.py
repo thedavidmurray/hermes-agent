@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -225,8 +226,14 @@ def _resolve_server_lazy(name: str, config: dict) -> bool:
 
     Gated per-server by ``mcp_servers.<name>.lazy`` in config (default OFF), following the same per-server
     key pattern as ``idle_timeout_seconds``. Design from #56832 (Vansh5632).
+    When unset on a stdio server (``command`` without ``url``), honors ``HERMES_MCP_STDIO_LAZY_DEFAULT``.
     """
-    return _parse_boolish(config.get("lazy", False), default=False)
+    raw = config.get("lazy")
+    if raw is None and config.get("command") and not config.get("url"):
+        env_default = os.environ.get("HERMES_MCP_STDIO_LAZY_DEFAULT")
+        if env_default is not None:
+            return _parse_boolish(env_default, default=False)
+    return _parse_boolish(raw if raw is not None else False, default=False)
 
 
 def _note_connect_failure(name: str, exc: BaseException) -> str:
