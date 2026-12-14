@@ -45,7 +45,7 @@ def test_rpc_read_scope_resets_after_dispatch_exception(tmp_path, monkeypatch):
         raise RuntimeError("dispatch fixture")
 
     with monkeypatch.context() as patcher:
-        patcher.setattr("model_tools.handle_function_call", fail)
+        patcher.setattr("tools.calls.handle_function_call", fail)
         assert rpc_read(path, owner) == {"error": "dispatch fixture"}
     assert json.loads(read_file_tool(str(path), task_id=owner)).get("dedup") is True
 
