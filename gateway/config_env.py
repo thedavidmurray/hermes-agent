@@ -69,8 +69,19 @@ def _warn_explicit_disable_beats_env(platform: Platform) -> None:
         return
     _EXPLICIT_DISABLE_WARNED.add(platform)
     names = _enable_credential_names(platform)
-    present = [n for n in names if (os.environ.get(n) or "").strip()]
-    creds = ", ".join(present or names) or "its credentials"
+    # During profile sweeps (HERMES_HOME override set), check the override profile's own
+    # secret scope (.env + secret sources) so cross-profile tokens in os.environ don't
+    # trigger false positives. Single-profile deployments fall back to os.environ.
+    from hermes_constants import get_hermes_home_override
+    from agent.secret_scope import override_home_secret
+    override = get_hermes_home_override()
+    if override:
+        present = [n for n in names if override_home_secret(n)]
+    else:
+        present = [n for n in names if (os.environ.get(n) or "").strip()]
+    if not present:
+        return
+    creds = ", ".join(present)
     logger.warning(
         "Platform '%s' is explicitly disabled by platforms.%s.enabled: false in "
         "config.yaml, so the credentials found in the environment (%s) will NOT "
