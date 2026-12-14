@@ -100,6 +100,21 @@ def _drain(q) -> list:
     return out
 
 
+def test_idle_sweep_does_not_contend_with_a_writer(tmp_path):
+    home = tmp_path / "home"
+    delegation_id = _orphan(home)
+    _set(home, delegation_id, delivery_state="delivered")
+    q = queue.Queue()
+    with _Home(home):
+        writer = sqlite3.connect(home / "state.db")
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            assert ad.sweep_orphaned_completions(q) == 0
+        finally:
+            writer.close()
+    assert q.empty()
+
+
 def test_orphaned_terminal_completion_is_offered_once_while_the_process_runs(tmp_path):
     home = tmp_path / "home"
     delegation_id = _orphan(home)
