@@ -338,18 +338,16 @@ def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[s
             return session_cwd, missing
         missing = missing or str(session_cwd or "")
     raw = scope_terminal_cwd().strip()
-    candidate = os.path.expanduser(raw) if raw else ""
-    if candidate and os.path.isdir(candidate):
-        return candidate, missing
-    # A completed worker's workspace may be removed while its process is still alive.
-    # Resolve this rung lazily so a valid session cwd never depends on process cwd.
-    try:
-        candidate = os.getcwd()
-    except FileNotFoundError:
-        return staging_dir, missing
-    if os.path.isdir(candidate):
-        return candidate, missing
-    return staging_dir, missing or candidate or _LAUNCH_DIR_LABEL
+    # "auto", "cwd" and "." mean "not configured": no directory to look for, or to report as gone.
+    configured = "" if raw.lower() in _TERMINAL_CWD_SENTINELS else os.path.expanduser(raw)
+    if configured and os.path.isdir(configured):
+        return configured, missing
+    missing = missing or configured
+    # process_cwd(): a deleted process cwd (removed worktree) is skipped, not raised.
+    launch = process_cwd()
+    if launch and os.path.isdir(launch):
+        return launch, missing
+    return staging_dir, missing or _LAUNCH_DIR_LABEL
 
 
 def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:

@@ -28,16 +28,18 @@ logger = logging.getLogger("tools.code_execution_tool")
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
 
-def _default_dispatch(task_id):
-    from contextlib import nullcontext
-    from model_tools import handle_function_call
-    from tools.file_tools_read_tracking import programmatic_file_read
+def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
+    """Run one tool call a sandbox script made, then record it like the same call made directly."""
+    with programmatic_file_read():
+        result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
+    note_nested_tool_call(tool_name, tool_args, task_id, result)
+    return result
 
+
+def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):
     def dispatch(tool_name, tool_args):
-        read_scope = programmatic_file_read() if tool_name == "read_file" else nullcontext()
-        with read_scope:
-            return handle_function_call(tool_name, tool_args, task_id=task_id)
-
+        return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id,
+                                     turn_id=turn_id, conversation_id=conversation_id)
     return dispatch
 
 
