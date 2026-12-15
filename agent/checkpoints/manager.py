@@ -1729,7 +1729,7 @@ class CheckpointManager:
                 # store self-exclusion rides in the same file.
                 oversize_pathspec = self._write_oversize_pathspec(
                     oversize + _store_pathspecs(store.parent, working_dir))
-                add_args = ["add", "-A"]
+                add_args = ["add", "-A", "--force"]
                 add_args.extend([
                     f"--pathspec-from-file={oversize_pathspec}",
                     "--pathspec-file-nul",
