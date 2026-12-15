@@ -126,11 +126,10 @@ def _lsof_holders(db_path: Path, timeout: float = 2.0) -> list[tuple[int, str]]:
             continue
         try:
             pid = int(line)
-            if pid == own_pid:
-                continue
             # Find which file this pid has open (lsof -t doesn't tell us which path)
             # For simplicity, we report the main DB path; the key info is the PID
-            pids.append((pid, base))
+            marker = " (this process)" if pid == own_pid else ""
+            pids.append((pid, base + marker))
         except ValueError:
             continue
     return pids

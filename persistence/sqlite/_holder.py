@@ -601,7 +601,10 @@ class StoreHolder:
                 now = time.monotonic()
                 if now >= deadline:
                     log_write_lock_holders(self.db_path, self._WRITE_PATIENCE_S)
-                    raise
+                    raise sqlite3.OperationalError(
+                        f"database is locked ({format_holder_summary(self.db_path, self._WRITE_PATIENCE_S)}; "
+                        "the database itself is healthy)"
+                    ) from exc
                 jitter = random.uniform(self._WRITE_RETRY_SLOW_MIN_S, self._WRITE_RETRY_SLOW_MAX_S)
                 time.sleep(min(jitter, max(deadline - now, 0.001)))
 
