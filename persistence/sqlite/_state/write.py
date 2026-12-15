@@ -14,6 +14,28 @@ _OWNER_LOG_INTERVAL_S = 30.0
 _owner_log_lock = threading.Lock()
 _owner_logged_at: dict[str, float] = {}
 
+# In-process writer mutex owner tracking (shared with lockowners for deadline telemetry)
+_writer_owner_lock = threading.Lock()
+_writer_owner: dict[str, Tuple[str, Tuple, float]] = {}
+
+
+def register_writer_owner(db_path: str, thread_name: str, site: Tuple, acquired_at: float) -> None:
+    """Called by writer_mutex_until when a thread acquires the writer mutex."""
+    with _writer_owner_lock:
+        _writer_owner[db_path] = (thread_name, site, acquired_at)
+
+
+def unregister_writer_owner(db_path: str) -> None:
+    """Called by writer_mutex_until when a thread releases the writer mutex."""
+    with _writer_owner_lock:
+        _writer_owner.pop(db_path, None)
+
+
+def get_writer_owner(db_path: str) -> Optional[Tuple[str, Tuple, float]]:
+    """Return the current in-process writer mutex holder for this db_path, if any."""
+    with _writer_owner_lock:
+        return _writer_owner.get(db_path)
+
 
 class WriterMutexTimeout(sqlite3.OperationalError):
     """The local writer is busy, not a damaged database or a provider failure.
@@ -21,7 +43,8 @@ class WriterMutexTimeout(sqlite3.OperationalError):
     Carries SQLITE_BUSY so every caller that retries or defers on lock contention
     (``is_sqlite_lock_error``, ``classify_persistence_error`` -> ``"locked"``) treats it the same
     way; the type and the ``in-process`` wording tell it apart from a foreign SQLite writer, which
-    surfaces as the ``another Hermes process held the state.db write lock`` error instead."""
+    surfaces as the ``another Hermes process held the state.db write lock`` error instead.
+    """
 
     def __init__(self, message: str):
         super().__init__(message)
@@ -49,7 +72,20 @@ def write_site(fn):
     return caller, getattr(fn, "__code__", None)
 
 
-_READ_WRAPPER_NAMES = frozenset({"_read_ctx", "_read_ctx_gen", "_read_ctx_with_timeout", "__enter__", "_query_one", "_query_all", "_read_sql", "_read_one", "_read_all", "_read_retrying_ioerr"})
+_READ_WRAPPER_NAMES = frozenset(
+    {
+        "_read_ctx",
+        "_read_ctx_gen",
+        "_read_ctx_with_timeout",
+        "__enter__",
+        "_query_one",
+        "_query_all",
+        "_read_sql",
+        "_read_one",
+        "_read_all",
+        "_read_retrying_ioerr",
+    }
+)
 
 
 def read_site():
@@ -90,7 +126,9 @@ def writer_mutex_until(lock, deadline, *, db=None, site=None):
 
     With ``db``, the holder (thread name, write callback, acquire time) is recorded on
     ``db._writer_owner`` while held, so a refused waiter can name it. Only code locations are
-    recorded: no SQL, parameters or frame locals."""
+    recorded: no SQL, parameters or frame locals. Also registers with lockowners for
+    cross-process deadline telemetry.
+    """
     if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
         if db is not None:
             _log_writer_owner(db, site)
@@ -99,11 +137,13 @@ def writer_mutex_until(lock, deadline, *, db=None, site=None):
         )
     if db is not None:
         db._writer_owner = (threading.current_thread().name, site, time.monotonic())
+        register_writer_owner(str(db.db_path), threading.current_thread().name, site, time.monotonic())
     try:
         yield
     finally:
         if db is not None:
             db._writer_owner = None
+            unregister_writer_owner(str(db.db_path))
         lock.release()
 
 

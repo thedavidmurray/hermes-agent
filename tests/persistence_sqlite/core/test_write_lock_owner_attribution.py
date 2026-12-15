@@ -6,6 +6,7 @@ single out the writer. ``/proc/locks`` can.
 """
 
 import io
+import logging
 import os
 import sqlite3
 import subprocess
@@ -15,7 +16,12 @@ import time
 
 import pytest
 
-from persistence.sqlite._state.lockowners import parse_proc_locks, state_db_write_lock_holders
+from persistence.sqlite._state.lockowners import (
+    format_holder_summary,
+    log_write_lock_holders,
+    parse_proc_locks,
+    state_db_write_lock_holders,
+)
 
 
 def test_parse_proc_locks_keeps_only_write_locks_on_our_inodes_and_decodes_the_wal_write_byte():
@@ -84,3 +90,129 @@ def test_live_writer_in_another_process_is_named_by_pid(tmp_path):
         holder.kill()
         holder.wait()
     assert state_db_write_lock_holders(db) == []
+
+
+# ── macOS / non-Linux platform tests ───────────────────────────────────────────
+
+
+def test_non_linux_returns_telemetry_unavailable(tmp_path, monkeypatch):
+    """On non-Linux platforms, state_db_write_lock_holders returns a telemetry-unavailable note."""
+    import persistence.sqlite._state.lockowners as lockowners_module
+
+    # Force non-Linux platform
+    monkeypatch.setattr(sys, "platform", "darwin")
+    # Mock lsof to return no holders
+    monkeypatch.setattr(lockowners_module, "_lsof_holders", lambda *a, **k: [])
+
+    db = tmp_path / "state.db"
+    db.write_bytes(b"")
+
+    lines = state_db_write_lock_holders(db)
+    assert len(lines) == 1
+    assert "cross-process holder telemetry unavailable on this platform" in lines[0]
+
+
+def test_in_process_holder_is_attributed(tmp_path, monkeypatch):
+    """In-process writer mutex holder is named in the holder list on macOS."""
+    import persistence.sqlite._state.lockowners as lockowners_module
+    from persistence.sqlite._state import write as write_module
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    # Mock lsof to return no holders
+    monkeypatch.setattr(lockowners_module, "_lsof_holders", lambda *a, **k: [])
+
+    db = tmp_path / "state.db"
+    db.write_bytes(b"")
+
+    # Register an in-process holder
+    site = (compile("def test(): pass", "<test>", "exec"), compile("def cb(): pass", "<test>", "exec"))
+    write_module.register_writer_owner(str(db), "TestThread", site, time.monotonic() - 2.5)
+
+    try:
+        lines = state_db_write_lock_holders(db)
+        # Should have in-process holder line
+        assert any("in-process:" in line and "TestThread" in line and "held for 2.5" in line for line in lines), lines
+    finally:
+        write_module.unregister_writer_owner(str(db))
+
+
+def test_format_holder_summary_includes_in_process_holder(tmp_path, monkeypatch):
+    """format_holder_summary includes in-process holder in the error message."""
+    import persistence.sqlite._state.lockowners as lockowners_module
+    from persistence.sqlite._state import write as write_module
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    # Mock lsof to return no holders
+    monkeypatch.setattr(lockowners_module, "_lsof_holders", lambda *a, **k: [])
+
+    db = tmp_path / "state.db"
+    db.write_bytes(b"")
+
+    site = (compile("def test(): pass", "<test>", "exec"), compile("def cb(): pass", "<test>", "exec"))
+    write_module.register_writer_owner(str(db), "WorkerThread", site, time.monotonic() - 1.5)
+
+    try:
+        summary = format_holder_summary(db, 60.0)
+        assert "write lock busy for 60s" in summary
+        assert "holder: in-process thread 'WorkerThread'" in summary
+    finally:
+        write_module.unregister_writer_owner(str(db))
+
+
+def test_format_holder_summary_unknown_when_no_holders(tmp_path, monkeypatch):
+    """format_holder_summary says 'holder: unknown' when no holders detected."""
+    import persistence.sqlite._state.lockowners as lockowners_module
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    # Mock lsof to return no holders
+    monkeypatch.setattr(lockowners_module, "_lsof_holders", lambda *a, **k: [])
+
+    db = tmp_path / "state.db"
+    db.write_bytes(b"")
+
+    summary = format_holder_summary(db, 30.0)
+    assert summary == "write lock busy for 30s (holder: cross-process holder telemetry unavailable on this platform (no holders detected via lsof))"
+
+
+def test_log_write_lock_holders_non_linux_does_not_say_holder_released(tmp_path, monkeypatch, caplog):
+    """log_write_lock_holders on non-Linux never says 'holder released just before it'."""
+    import persistence.sqlite._state.lockowners as lockowners_module
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    # Mock lsof to return no holders
+    monkeypatch.setattr(lockowners_module, "_lsof_holders", lambda *a, **k: [])
+
+    db = tmp_path / "state.db"
+    db.write_bytes(b"")
+
+    with caplog.at_level(logging.WARNING, logger="hermes_state_lockowners"):
+        log_write_lock_holders(db, 10.0)
+
+    # Check the log message
+    assert len(caplog.records) == 1
+    msg = caplog.records[0].message
+    assert "holder released just before it" not in msg
+    assert "cross-process holder telemetry unavailable on this platform" in msg
+
+
+def test_format_holder_summary_current_pid_only_no_another_process_assertion(tmp_path, monkeypatch):
+    """format_holder_summary does not assert 'another Hermes process' when only current pid has file open."""
+    import persistence.sqlite._state.lockowners as lockowners_module
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    # Mock lsof to return only current pid
+    import os
+    monkeypatch.setattr(lockowners_module, "_lsof_holders", lambda *a, **k: [(os.getpid(), "current process")])
+
+    db = tmp_path / "state.db"
+    db.write_bytes(b"")
+
+    summary = format_holder_summary(db, 45.0)
+    # Should not contain "another Hermes process"
+    assert "another Hermes process" not in summary
+    # Should contain the new format
+    assert "write lock busy for 45s" in summary
+    assert "holder:" in summary
+    # Should show the current pid as holder
+    assert f"PID {os.getpid()}" in summary
+    assert "current process" in summary
