@@ -119,20 +119,33 @@ class DispatchResult:
     """Memory pressure that restricted this tick: ``"critical"`` (no new
     workers), ``"elevated"`` (at most one), ``None`` (no restriction).
     Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
+    capacity_held: Optional[str] = None
+    """Which concurrency cap held this tick back: ``"max_in_progress(3)"`` or
+    ``"max_spawn(2)"``, else ``None``.
+
+    Set when the spawn budget was exhausted by workers *already running*, so
+    the ready queue is waiting for a slot to free. That is steady state, not a
+    stall: counting these ticks as bad ones made a healthy at-cap dispatcher
+    warn "Check profile health (venv, PATH, credentials)" for 91 minutes
+    (inc-v2-218aa8631c7bc0bd-83211). Feeds
+    :func:`describe_suppression` as ``at_capacity=...``."""
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
     """One line naming why the tick(s) held ready work back, or ``""``.
 
     ``active_pr=1, recent_success=2, rate_limited=1, skipped_locked=1,
-    memory_pressure=critical`` — the respawn-guard reasons counted per task
-    plus the tick-level holds. Feeds the "dispatcher stuck" warnings of the
-    CLI daemon and the embedded gateway dispatcher, which otherwise report a
-    bare zero-spawn count while ``hermes kanban tail`` is the only place the
-    guard reason is written (#111910).
+    at_capacity=max_in_progress(3), memory_pressure=critical`` — the
+    respawn-guard reasons counted per task plus the tick-level holds. Feeds the
+    "dispatcher stuck" warnings of the CLI daemon and the embedded gateway
+    dispatcher, which otherwise report a bare zero-spawn count while ``hermes
+    kanban tail`` is the only place the guard reason is written (#111910).
+    ``at_capacity`` is the one hold that is NOT a fault: the host is at its
+    concurrency cap and the queue is waiting for a worker to finish.
     """
     counts: dict[str, int] = {}
     pressure: Optional[str] = None
+    capacity: Optional[str] = None
     for res in results:
         if res is None:
             continue
@@ -144,7 +157,11 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
             pressure = res.memory_pressure
+        if res.capacity_held:
+            capacity = res.capacity_held
     parts = [f"{k}={v}" for k, v in sorted(counts.items())]
+    if capacity:
+        parts.append(f"at_capacity={capacity}")
     if pressure:
         parts.append(f"memory_pressure={pressure}")
     return ", ".join(parts)
@@ -1620,17 +1637,51 @@ def dispatch_profile_allowlist_summary() -> str:
 
 def _has_spawnable(conn: sqlite3.Connection, status: str) -> bool:
     rows = conn.execute(
-        "SELECT DISTINCT assignee FROM tasks "
+        "SELECT id, assignee FROM tasks "
         "WHERE status = ? AND assignee IS NOT NULL AND claim_lock IS NULL",
         (status,),
     ).fetchall()
     if not rows:
         return False
     profile_exists = _profile_exists_fn()
-    if profile_exists is None:
-        # Can't introspect — assume spawnable, preserve legacy behavior.
-        return True
-    return any(profile_exists(row["assignee"]) for row in rows)
+    if profile_exists is not None:
+        return any(profile_exists(row["assignee"]) for row in rows)
+    # Can't introspect the profile gate (profiles/config unreadable): assume
+    # spawnable, preserving the legacy answer — except for cards the board
+    # already recorded as ``skipped_nonspawnable`` for this same assignee. A
+    # dispatcher that COULD introspect wrote those off as terminal; they never
+    # spawn, and counting them turned a correctly idle control-plane queue into
+    # a false "dispatcher stuck ... check profile health" warning.
+    flagged = _recorded_nonspawnable(conn)
+    return any((row["id"], row["assignee"]) not in flagged for row in rows)
+
+
+def _recorded_nonspawnable(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """``(task_id, assignee)`` pairs already written off as non-spawnable.
+
+    Fallback evidence for :func:`_has_spawnable` when the profile gate cannot be
+    resolved on this host: ``skipped_nonspawnable`` events are only written by a
+    dispatcher that could resolve it, so they remain trustworthy when this one
+    can't. Payload carries the assignee the decision was made for, so a card
+    later reassigned to a real profile is not skipped on stale evidence.
+    """
+    import json
+
+    flagged: set[tuple[str, str]] = set()
+    try:
+        rows = conn.execute(
+            "SELECT task_id, payload FROM task_events WHERE kind = 'skipped_nonspawnable'"
+        ).fetchall()
+    except sqlite3.Error:
+        return flagged
+    for row in rows:
+        try:
+            assignee = (json.loads(row["payload"] or "{}") or {}).get("assignee")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if assignee:
+            flagged.add((row["task_id"], str(assignee)))
+    return flagged
 
 
 def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
@@ -1638,7 +1689,9 @@ def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
 
     Lets health telemetry tell "stuck" (``0 spawned`` with spawnable work) from
     "correctly idle" (only control-plane lanes waiting on ``claim_task``). Falls
-    back to "any assigned" when profiles cannot import and no allowlist is set.
+    back to "any assigned" when profiles cannot import and no allowlist is set —
+    minus cards the board already recorded as ``skipped_nonspawnable``, which
+    never spawn on any host.
     """
     return _has_spawnable(conn, "ready")
 
@@ -2057,6 +2110,10 @@ def _tick_spawn_budget(
     by N every tick. ``max_in_progress`` is a HOST-level cap: running workers on
     every other board count against the same budget, else N boards multiply the
     cap by N — exactly the fan-out the memory-derived default exists to prevent.
+
+    Both early returns record which cap saturated onto ``result.capacity_held``
+    so health telemetry can name an at-cap hold instead of reporting a healthy
+    dispatcher as stuck.
     """
     # Count already-running tasks so max_spawn enforces concurrency, not a
     # per-tick budget: "running" tasks stay running until the worker makes a terminal
@@ -2069,12 +2126,16 @@ def _tick_spawn_budget(
     # Both ready and review loops consume from the same budget.
     if max_spawn is not None:
         if running_count >= max_spawn:
+            # Record WHY: an at-cap tick is healthy steady state, and the health
+            # telemetry must be able to say so instead of "check profile health".
+            result.capacity_held = f"max_spawn({max_spawn})"
             return False, None
         spawn_budget = max_spawn - running_count
 
     if max_in_progress is not None:
         total_running = running_count + count_running_tasks_other_boards(board)
         if total_running >= max_in_progress:
+            result.capacity_held = f"max_in_progress({max_in_progress})"
             return False, None
         remaining = max_in_progress - total_running
         if spawn_budget is None or spawn_budget > remaining:

@@ -360,3 +360,157 @@ def test_review_budget_still_bounded_by_shared_cap(
 
     # Budget 2 total across both lanes, reservation notwithstanding.
     assert len(res.spawned) == 2
+
+
+# ---------------------------------------------------------------------------
+# 5. A saturated host cap is steady state, not "stuck" (inc-...-83211)
+# ---------------------------------------------------------------------------
+
+
+def test_at_capacity_tick_names_the_cap_that_held_it(
+    kanban_home, all_assignees_spawnable,
+):
+    """A capped tick must report ``at_capacity`` instead of a bare zero spawns.
+
+    RCA of inc-v2-218aa8631c7bc0bd-83211: three workers held the host cap for
+    91 minutes while the health loop counted every tick as a bad one and warned
+    "dispatcher stuck ... check profile health (venv, PATH, credentials)".
+    The dispatcher was healthy; the cap was doing its job.
+    """
+    spawns: list = []
+    with kbc.connect() as conn:
+        busy = kb.create_task(conn, title="busy", assignee="alice")
+        assert kb.claim_task(conn, busy) is not None
+        kb.create_task(conn, title="waiting", assignee="alice")
+        res = kbd.dispatch_once(
+            conn, spawn_fn=_fake_spawn_factory(spawns), max_in_progress=1,
+        )
+
+    assert not spawns
+    assert res.capacity_held == "max_in_progress(1)"
+    # The warning text must be able to name the hold, not just "profile health".
+    assert kbd.describe_suppression([res]) == "at_capacity=max_in_progress(1)"
+
+
+def test_max_spawn_cap_is_named_too(kanban_home, all_assignees_spawnable):
+    spawns: list = []
+    with kbc.connect() as conn:
+        busy = kb.create_task(conn, title="busy", assignee="alice")
+        assert kb.claim_task(conn, busy) is not None
+        kb.create_task(conn, title="waiting", assignee="alice")
+        res = kbd.dispatch_once(
+            conn, spawn_fn=_fake_spawn_factory(spawns), max_spawn=1,
+        )
+
+    assert res.capacity_held == "max_spawn(1)"
+    assert "at_capacity=max_spawn(1)" in kbd.describe_suppression([res])
+
+
+def test_an_uncapped_tick_claims_no_capacity_hold(
+    kanban_home, all_assignees_spawnable,
+):
+    """The field must stay ``None`` when the tick really did stall — otherwise
+    the ``at_capacity`` suppression would mask genuine stuck states."""
+    spawns: list = []
+    with kbc.connect() as conn:
+        kb.create_task(conn, title="runs", assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn_factory(spawns))
+
+    assert len(res.spawned) == 1
+    assert res.capacity_held is None
+    assert "at_capacity" not in kbd.describe_suppression([res])
+
+
+def test_standalone_daemon_does_not_warn_stuck_while_at_capacity(
+    kanban_home, all_assignees_spawnable, monkeypatch, capsys,
+):
+    """The CLI daemon's copy of the warning must honour ``at_capacity`` too."""
+    import argparse
+
+    from hermes_cli import kanban_ops as ko
+
+    with kbc.connect() as conn:
+        kb.create_task(conn, title="waiting", assignee="alice")  # ready queue non-empty
+
+    ticks = {"n": 0}
+
+    def fake_run_daemon(*, interval, failure_limit, on_tick, **kwargs):
+        for _ in range(8):
+            ticks["n"] += 1
+            on_tick(kbd.DispatchResult(capacity_held="max_in_progress(3)"))
+
+    monkeypatch.setattr(ko.kbd, "run_daemon", fake_run_daemon)
+    args = argparse.Namespace(
+        force=True, pidfile=None, interval=1, max=None, failure_limit=2,
+        verbose=False, json=False,
+    )
+
+    assert ko._cmd_daemon(args) == 0
+
+    err = capsys.readouterr().err
+    assert ticks["n"] == 8
+    assert "dispatcher stuck" not in err
+
+
+def test_standalone_daemon_still_warns_when_a_real_stall_happens(
+    kanban_home, all_assignees_spawnable, monkeypatch, capsys,
+):
+    """Control: no capacity hold + ready work + zero spawns is still a stall."""
+    import argparse
+
+    from hermes_cli import kanban_ops as ko
+
+    with kbc.connect() as conn:
+        kb.create_task(conn, title="waiting", assignee="alice")
+
+    def fake_run_daemon(*, interval, failure_limit, on_tick, **kwargs):
+        for _ in range(8):
+            on_tick(kbd.DispatchResult())
+
+    monkeypatch.setattr(ko.kbd, "run_daemon", fake_run_daemon)
+    args = argparse.Namespace(
+        force=True, pidfile=None, interval=1, max=None, failure_limit=2,
+        verbose=False, json=False,
+    )
+
+    assert ko._cmd_daemon(args) == 0
+
+    assert "dispatcher stuck" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# 6. Ready-nonempty ignores cards the board already wrote off (same RCA)
+# ---------------------------------------------------------------------------
+
+
+def test_ready_queue_is_idle_when_only_nonspawnable_cards_remain(
+    kanban_home, monkeypatch,
+):
+    """Terminal lanes (``skipped_nonspawnable``) are not pending work.
+
+    On a host that cannot resolve the profile gate (``_profile_exists_fn() is
+    None``) the old fallback answered "yes, spawnable work is waiting" for
+    control-plane cards the board had already written off, which kept the
+    stuck counter climbing with nothing the dispatcher could ever spawn.
+    """
+    monkeypatch.setattr(kbd, "_profile_exists_fn", lambda: None)
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="claude-lane item", assignee="claude-lane")
+        assert kbd.has_spawnable_ready(conn) is True  # legacy answer
+
+        kb._append_event(conn, tid, "skipped_nonspawnable", {"assignee": "claude-lane"})
+        assert kbd.has_spawnable_ready(conn) is False
+
+
+def test_a_reassigned_card_is_spawnable_again(kanban_home, monkeypatch):
+    """The write-off is keyed by (task, assignee): reassignment re-arms it."""
+    monkeypatch.setattr(kbd, "_profile_exists_fn", lambda: None)
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="moved", assignee="kilo")
+        kb._append_event(conn, tid, "skipped_nonspawnable", {"assignee": "kilo"})
+        assert kbd.has_spawnable_ready(conn) is False
+
+        conn.execute("UPDATE tasks SET assignee = 'alice' WHERE id = ?", (tid,))
+        assert kbd.has_spawnable_ready(conn) is True
