@@ -27,6 +27,7 @@ from gateway.kanban_watchers_common import (
 from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
 from gateway.kanban_watchers_dispatcher import (
     _KanbanDispatcher,
+    _capacity_hold,
     _log_spawn_results,
     _resolve_dispatcher_settings,
 )
@@ -278,6 +279,7 @@ class GatewayKanbanWatchersMixin:
         # broken PATH, missing venv, or credential loss.
         bad_ticks = 0
         last_warn_at = 0
+        capacity_named = False
         results: Optional[list] = None
         dispatcher = _KanbanDispatcher(_kb, settings)
 
@@ -312,7 +314,25 @@ class GatewayKanbanWatchersMixin:
                     results = await _to_thread_process_service(dispatcher.tick_once)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
-                    bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+                    at_capacity = _capacity_hold(results)
+                    if at_capacity:
+                        # Steady state, not a stall: the host is at its
+                        # concurrency cap and the queue is waiting for a running
+                        # worker to finish. Counting these ticks warned "check
+                        # profile health" through a 91-minute healthy hold
+                        # (inc-v2-218aa8631c7bc0bd-83211).
+                        if not capacity_named:
+                            logger.info(
+                                "kanban dispatcher at capacity (%s): %s holding "
+                                "dispatch until a running worker frees a slot "
+                                "(steady state, not stuck)",
+                                at_capacity,
+                                "ready work is" if ready_pending else "no spawnable work is",
+                            )
+                        bad_ticks = 0
+                    else:
+                        bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+                    capacity_named = bool(at_capacity)
                 now = int(time.time())
                 if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
                     held = _kbd.describe_suppression(res for _slug, res in (results or []))
