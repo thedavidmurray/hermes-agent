@@ -88,6 +88,25 @@ _store = get_runtime_store()
 
 
 _KEEPALIVE_RPC_TIMEOUT = 30.0
+# A keepalive probe whose deadline callback runs this many seconds *late* did not meet a slow server:
+# the event loop was blocked, so ``asyncio.wait_for``'s timer could not fire on time. Treating that as
+# a connection failure reconnect-storms every MCP server on one stalled loop (a multiplexed gateway
+# hosts a connection per profile; one blocked loop failed all 20 tldraw connections at once on
+# 2026-12-15 14:38). Such a probe is retried in place instead of marking the connection suspect.
+_KEEPALIVE_LOOP_STALL_SLACK = 5.0
+_KEEPALIVE_STALL_RETRIES = 2
+
+
+def _keepalive_stall_overshoot(root: BaseException, probe_started: float, *, now: float | None = None) -> float:
+    """Seconds a keepalive probe overran its own deadline, or ``0.0`` for a non-timeout failure.
+
+    ``asyncio.wait_for`` arms its timer when the probe coroutine starts running, so a probe that only
+    reports ``TimeoutError`` long after the deadline proves the loop missed the timer callback.
+    """
+    if not isinstance(root, (TimeoutError, asyncio.TimeoutError)):
+        return 0.0
+    elapsed = (time.monotonic() if now is None else now) - probe_started
+    return max(0.0, elapsed - _KEEPALIVE_RPC_TIMEOUT)
 
 
 def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict) -> bool:
@@ -327,6 +346,36 @@ class MCPServerTask:
                     len(self._registered_tool_names),
                 )
 
+    async def _keepalive_round(self, stall_retries: int) -> int:
+        """Run one keepalive probe under the loop-stall policy; return the updated stall-retry count.
+
+        Raises only for failures that mean the connection is bad. A ``TimeoutError`` whose deadline
+        callback arrived ``_KEEPALIVE_LOOP_STALL_SLACK`` seconds late is reported as a blocked event
+        loop and retried in place: reconnect-storming every MCP server in a multiplexed gateway on one
+        stalled loop throws away healthy sessions (each retry costs one probe, not a full reconnect).
+        """
+        probe_started = time.monotonic()
+        try:
+            async with self._rpc_lock:
+                await self._keepalive_probe()
+        except Exception as exc:
+            root = _errors._unwrap_exception_group(exc)
+            overshoot = _keepalive_stall_overshoot(root, probe_started)
+            if overshoot > _KEEPALIVE_LOOP_STALL_SLACK and stall_retries < _KEEPALIVE_STALL_RETRIES:
+                logger.warning(
+                    "MCP server '%s': keepalive probe missed its %.0fs deadline by %.1fs — the event "
+                    "loop was blocked, not the server; re-probing without marking the connection "
+                    "suspect (%d/%d)",
+                    self.name,
+                    _KEEPALIVE_RPC_TIMEOUT,
+                    overshoot,
+                    stall_retries + 1,
+                    _KEEPALIVE_STALL_RETRIES,
+                )
+                return await self._keepalive_round(stall_retries + 1)
+            raise
+        return 0
+
     async def _keepalive_probe(self) -> None:
         session = self.session
         if session is None:
@@ -462,6 +511,7 @@ class MCPServerTask:
         shutdown_task, reconnect_task = self._event_waiters()
         rpc_idle_task = None
         waiters: list[Any] = [shutdown_task, reconnect_task]
+        stall_retries = 0
         try:
             while True:
                 if self._recycle_if_due():
@@ -501,8 +551,7 @@ class MCPServerTask:
                     if self._rpc_lock.locked() or any(not t.done() for t in self._inflight_tasks):
                         continue
                     try:
-                        async with self._rpc_lock:
-                            await self._keepalive_probe()
+                        stall_retries = await self._keepalive_round(stall_retries)
                     except Exception as exc:
                         root = _errors._unwrap_exception_group(exc)
                         logger.warning(
