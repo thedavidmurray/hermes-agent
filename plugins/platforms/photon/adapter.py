@@ -735,6 +735,7 @@ class PhotonAdapter(BasePlatformAdapter):
         self.supports_code_blocks = False
         self._sidecar_proc: Optional[subprocess.Popen] = None
         self._http_client: Optional[httpx.AsyncClient] = None
+        self._http_client_loop: Optional[asyncio.AbstractEventLoop] = None
         self._respawn_lock: Optional[asyncio.Lock] = None
         self._sidecar_supervisor_task = self._inbound_task = self._sidecar_health_task = None
         self._watchdog_task: Optional[asyncio.Task] = None
@@ -795,8 +796,10 @@ class PhotonAdapter(BasePlatformAdapter):
                 "PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are required. Run: hermes photon setup",
                 retryable=False)
             return False
-        client = httpx.AsyncClient(timeout=30.0, trust_env=False)
+        # httpx loads the CA bundle synchronously even for loopback HTTP.
+        client = await asyncio.to_thread(httpx.AsyncClient, timeout=30.0, trust_env=False)
         self._http_client = client
+        self._http_client_loop = asyncio.get_running_loop()
         if self._autostart_sidecar:  # the sidecar holds the gRPC stream for BOTH directions: required now
             try:
                 await self._start_sidecar()
@@ -810,6 +813,7 @@ class PhotonAdapter(BasePlatformAdapter):
                 _delete_runtime_record()  # no live sidecar — don't mislead standalone senders
                 await client.aclose()
                 self._http_client = None
+                self._http_client_loop = None
                 return False
         else:
             logger.warning("[photon] sidecar autostart disabled — inbound + outbound will fail")
@@ -844,6 +848,7 @@ class PhotonAdapter(BasePlatformAdapter):
             with contextlib.suppress(Exception):
                 await self._http_client.aclose()
             self._http_client = None
+        self._http_client_loop = None
         self._mark_disconnected()
 
     def _dispatch_fatal_notification(self) -> None:
@@ -1131,7 +1136,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if sys.platform == "win32":  # lsof/ps; orphaning is a POSIX-only path
             return
         try:
-            async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
+            async with await asyncio.to_thread(httpx.AsyncClient, timeout=2.0, trust_env=False) as client:
                 await client.post(self._sidecar_url("/healthz"), headers=self._sidecar_headers())
         except httpx.RequestError:
             return  # nothing listening — the normal case
@@ -1230,7 +1235,7 @@ class PhotonAdapter(BasePlatformAdapter):
         self._sidecar_supervisor_task = loop.create_task(self._supervise_sidecar(self._sidecar_proc))
         deadline = time.time() + 15.0  # wait for /healthz — up to 15s on cold start
         last_err: Optional[Exception] = None
-        async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
+        async with await asyncio.to_thread(httpx.AsyncClient, timeout=2.0, trust_env=False) as client:
             while time.time() < deadline:
                 if self._sidecar_proc.poll() is not None:
                     _delete_runtime_record()
@@ -1685,10 +1690,15 @@ class PhotonAdapter(BasePlatformAdapter):
     async def _sidecar_call(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if self._http_client is None:
             raise RuntimeError("Photon adapter not connected")
-        # Fresh client per call so this is safe from a worker thread with its own loop
-        # (send_message_tool via run_async); the inbound loop keeps using _http_client.
-        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
-            resp = await client.post(self._sidecar_url(path), json=body, headers=self._sidecar_headers())
+        if asyncio.get_running_loop() is self._http_client_loop:
+            resp = await self._http_client.post(
+                self._sidecar_url(path), json=body, headers=self._sidecar_headers())
+        else:
+            # Worker-thread sends (send_message_tool via run_async) own another loop;
+            # pooled connections cannot cross loops. Keep their client short-lived,
+            # but never parse the CA bundle on either event loop.
+            async with await asyncio.to_thread(httpx.AsyncClient, timeout=30.0, trust_env=False) as client:
+                resp = await client.post(self._sidecar_url(path), json=body, headers=self._sidecar_headers())
         if resp.status_code != 200:
             raise _sidecar_error_from_response(path, resp.status_code, resp.text)
         data = resp.json() or {}
@@ -1804,7 +1814,7 @@ async def _standalone_send(
     headers = {"X-Hermes-Sidecar-Token": token}
     last_message_id: Optional[str] = None
     try:
-        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+        async with await asyncio.to_thread(httpx.AsyncClient, timeout=30.0, trust_env=False) as client:
             async def _post(path: str, body: dict[str, Any]) -> tuple[Any, Optional[dict[str, Any]]]:
                 """(response, data-if-ok-else-None)."""
                 resp = await client.post(f"{base}{path}", json=body, headers=headers)
