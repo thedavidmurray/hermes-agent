@@ -112,6 +112,7 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             ],
             "rate_limited": res.rate_limited,
             "skipped_locked": res.skipped_locked,
+            "capacity_held": res.capacity_held,
             "memory_pressure": res.memory_pressure,
         }, ascii=True)
         return 0
@@ -152,6 +153,11 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print(f"Rate-limited (released to ready, no failure counted): {', '.join(res.rate_limited)}")
     if res.skipped_locked:
         print("Skipped: another dispatcher holds this board's lock (no writes this tick)")
+    if res.capacity_held:
+        print(
+            f"At capacity ({res.capacity_held}): ready work deferred until a running "
+            f"worker finishes — steady state, not stuck"
+        )
     if res.memory_pressure:
         print(f"Memory pressure {res.memory_pressure}: new workers restricted this tick")
     return 0
@@ -215,7 +221,14 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
 
     def _on_tick(res):
         ready_pending = bool(res.skipped_unassigned) or _ready_queue_nonempty()
-        if ready_pending and not res.spawned:
+        # A saturated concurrency cap is steady state — the ready queue is
+        # waiting for a running worker to free a slot — so it must never count
+        # toward the "dispatcher stuck ... check profile health" window. This
+        # path reported a healthy at-cap dispatcher as stuck for 91 minutes
+        # (inc-v2-218aa8631c7bc0bd-83211).
+        if getattr(res, "capacity_held", None):
+            health_state["bad_ticks"] = 0
+        elif ready_pending and not res.spawned:
             health_state["bad_ticks"] += 1
         else:
             health_state["bad_ticks"] = 0

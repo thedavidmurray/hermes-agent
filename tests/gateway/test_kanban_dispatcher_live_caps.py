@@ -160,3 +160,91 @@ def test_a_managed_null_override_does_not_block_a_later_pause(tmp_path, monkeypa
     _write(cfg_path, "kanban:\n  max_in_progress: 3\n  max_spawn: 0\n")
     dispatcher.refresh_caps(load_config)
     assert settings.max_spawn == 0
+
+
+def _drive_watcher(tmp_path, monkeypatch, caplog, dispatcher_cls):
+    """Run the real watcher loop against ``dispatcher_cls`` for 8 ticks."""
+    _home(tmp_path, monkeypatch, "kanban:\n  max_in_progress: 3\n")
+    kanban_cfg = load_config().get("kanban", {})
+
+    monkeypatch.setattr(kw, "_KanbanDispatcher", dispatcher_cls)
+    monkeypatch.setattr(kw, "_kanban_dispatch_allowed", lambda: True)
+    monkeypatch.setattr(kw, "_resolve_auto_decompose_settings", lambda _lc: (False, 3))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(kw.asyncio, "sleep", lambda _s: real_sleep(0))
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._running = True
+    runner._kanban_dispatcher_boot = lambda: (load_config, kb, kanban_cfg)
+    runner._release_kanban_dispatcher_lock = lambda: None
+
+    sleeps = {"n": 0}
+
+    async def _no_wait(interval):
+        # One sleep per loop iteration → this is the tick counter.
+        sleeps["n"] += 1
+        if sleeps["n"] >= 8:
+            runner._running = False
+
+    runner._sleep_between_ticks = _no_wait
+    caplog.set_level(logging.INFO, logger=kwd.logger.name)
+
+    asyncio.run(runner._kanban_dispatcher_watcher())
+    return [r.getMessage() for r in caplog.records]
+
+
+def test_an_at_capacity_tick_is_steady_state_not_stuck(tmp_path, monkeypatch, caplog):
+    """A saturated host cap must not read as a broken dispatcher.
+
+    RCA of inc-v2-218aa8631c7bc0bd-83211: three workers held ``max_in_progress``
+    for 91 minutes, every tick logged "0 spawns with ready queue non-empty", and
+    the loop warned "dispatcher stuck ... check profile health (venv, PATH,
+    credentials)". Nothing was wrong: the cap was working and the queue was
+    waiting for a slot. Six bad ticks must not accumulate while at capacity.
+    """
+    ticks = {"n": 0}
+
+    class _AtCapDispatcher(kwd._KanbanDispatcher):
+        def auto_decompose_tick(self, auto_decompose_per_tick):
+            return 0
+
+        def ready_nonempty(self):
+            return True  # work IS queued ...
+
+        def tick_once(self):
+            ticks["n"] += 1
+            # ... but the host is at its cap: steady state, nothing spawns.
+            return [("edgeless", kb.DispatchResult(capacity_held="max_in_progress(3)"))]
+
+    messages = _drive_watcher(tmp_path, monkeypatch, caplog, _AtCapDispatcher)
+
+    assert ticks["n"] == 8
+    assert not any("dispatcher stuck" in m for m in messages), messages
+    cap_lines = [m for m in messages if "at capacity" in m]
+    assert len(cap_lines) == 1, cap_lines  # named once, not once per tick
+    assert "max_in_progress(3)" in cap_lines[0]
+    assert "not stuck" in cap_lines[0]
+
+
+def test_a_zero_spawn_tick_without_a_capacity_hold_still_warns(tmp_path, monkeypatch, caplog):
+    """Control: the stuck warning must survive for genuine stalls."""
+    ticks = {"n": 0}
+
+    class _BrokenDispatcher(kwd._KanbanDispatcher):
+        def auto_decompose_tick(self, auto_decompose_per_tick):
+            return 0
+
+        def ready_nonempty(self):
+            return True
+
+        def tick_once(self):
+            ticks["n"] += 1
+            return [("edgeless", kb.DispatchResult())]  # no hold, no spawn
+
+    messages = _drive_watcher(tmp_path, monkeypatch, caplog, _BrokenDispatcher)
+
+    assert ticks["n"] == 8
+    stuck = [m for m in messages if "dispatcher stuck" in m]
+    assert stuck, messages
+    # And the warning still tells the operator to check profile health.
+    assert "Check profile health" in stuck[0]

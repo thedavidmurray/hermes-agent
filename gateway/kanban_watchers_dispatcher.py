@@ -424,6 +424,23 @@ def _default_profile_secret_scope():
         reset_secret_scope(token)
 
 
+def _capacity_hold(results: Optional[list]) -> Optional[str]:
+    """Name the concurrency cap that held this tick back, or ``None``.
+
+    ``_tick_spawn_budget`` sets ``DispatchResult.capacity_held`` to
+    ``"max_in_progress(3)"`` / ``"max_spawn(2)"`` when the host is already at its
+    cap. That is steady state — ready work is waiting for a running worker to
+    free a slot — so a health loop must not count the tick as a stall. Without
+    this distinction a saturated cap warned "dispatcher stuck ... check profile
+    health" for 91 minutes (inc-v2-218aa8631c7bc0bd-83211).
+    """
+    for _slug, res in (results or []):
+        held = getattr(res, "capacity_held", None)
+        if held:
+            return str(held)
+    return None
+
+
 def _log_spawn_results(results: Optional[list]) -> bool:
     """Log per-board spawn summaries; returns whether any board spawned."""
     any_spawned = False
