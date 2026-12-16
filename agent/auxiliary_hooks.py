@@ -12,6 +12,7 @@ callback is logged and the auxiliary call proceeds untouched.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -121,9 +122,10 @@ class _AuxCallHooks:
         if metadata.get("plugin_id"):  # a call a plugin asked for (ctx.side_question)
             self.base["plugin_id"] = str(metadata["plugin_id"])
 
-    def pre(self) -> None:
+    def _pre_payload(self) -> Optional[dict[str, Any]]:
+        """Fields of the ``pre_auxiliary_call`` payload, or None when nothing subscribes."""
         if not _has_hook(PRE_AUXILIARY_CALL):
-            return
+            return None
         from agent.api_request_hooks import ApiRequestHooksMixin as _Sanitize
 
         kwargs = self.kwargs
@@ -134,25 +136,54 @@ class _AuxCallHooks:
             messages = []
         body = {k: v for k, v in kwargs.items() if k not in {"timeout", "http_client"}}
         total_chars = sum(len(str(_field(m, "content") or "")) for m in messages)
-        _fire(
-            PRE_AUXILIARY_CALL, **self.base,
-            request_messages=list(messages),
-            system_prompt=_system_prompt(messages, kwargs),
-            tool_count=len(kwargs.get("tools") or []),
-            approx_input_tokens=total_chars // 4,
-            request_char_count=total_chars,
-            max_tokens=kwargs.get("max_tokens") or kwargs.get("max_completion_tokens"),
-            request=_Sanitize._sanitize_hook_payload({"method": "POST", "body": body}),
-        )
+        return {
+            "request_messages": list(messages),
+            "system_prompt": _system_prompt(messages, kwargs),
+            "tool_count": len(kwargs.get("tools") or []),
+            "approx_input_tokens": total_chars // 4,
+            "request_char_count": total_chars,
+            "max_tokens": kwargs.get("max_tokens") or kwargs.get("max_completion_tokens"),
+            "request": _Sanitize._sanitize_hook_payload({"method": "POST", "body": body}),
+        }
+
+    def pre(self) -> None:
+        payload = self._pre_payload()
+        if payload is not None:
+            _fire(PRE_AUXILIARY_CALL, **self.base, **payload)
+
+    async def apre(self) -> None:
+        """Async twin of :meth:`pre`: same payload, dispatched off the caller's loop."""
+        payload = self._pre_payload()
+        if payload is not None:
+            await _afire(PRE_AUXILIARY_CALL, **self.base, **payload)
 
     def post(
         self, response: Any = None, error: Optional[BaseException] = None, *,
         normalized: Optional[tuple[Any, Any, Optional[dict[str, Any]]]] = None,
     ) -> None:
-        """``normalized`` = ``(assistant_message, finish_reason, usage_summary)`` for a response
+        payload = self._post_payload(response, error, normalized=normalized)
+        if payload is not None:
+            _fire(POST_AUXILIARY_CALL, **payload)
+
+    async def apost(
+        self, response: Any = None, error: Optional[BaseException] = None, *,
+        normalized: Optional[tuple[Any, Any, Optional[dict[str, Any]]]] = None,
+    ) -> None:
+        """Async twin of :meth:`post`: same payload, dispatched off the caller's loop."""
+        payload = self._post_payload(response, error, normalized=normalized)
+        if payload is not None:
+            await _afire(POST_AUXILIARY_CALL, **payload)
+
+    def _post_payload(
+        self, response: Any = None, error: Optional[BaseException] = None, *,
+        normalized: Optional[tuple[Any, Any, Optional[dict[str, Any]]]] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Fields of the ``post_auxiliary_call`` payload, or None when nothing subscribes.
+
+        ``normalized`` = ``(assistant_message, finish_reason, usage_summary)`` for a response
         that is not chat.completions-shaped (an agent transport's native reply)."""
         if not _has_hook(POST_AUXILIARY_CALL):
-            return
+            return None
         from agent.api_request_hooks import ApiRequestHooksMixin as _Sanitize
 
         ended_at = time.time()
@@ -187,7 +218,7 @@ class _AuxCallHooks:
                 assistant_content_chars=len(content) if isinstance(content, str) else 0,
                 assistant_tool_call_count=len(tool_calls),
             )
-        _fire(POST_AUXILIARY_CALL, **payload)
+        return payload
 
 
 def _has_hook(name: str) -> bool:
@@ -260,19 +291,66 @@ def run_with_aux_hooks(
     return response
 
 
+async def _afire(name: str, **payload: Any) -> None:
+    """Dispatch one event from an event loop without blocking it (async twin of :func:`_fire`).
+
+    The sync dispatcher runs a bounded callback on its own worker but its completion wait is a
+    ``threading.Event.wait(timeout)`` on the CALLING thread. Called straight from the gateway
+    loop, that wait stalled every WS write, heartbeat and inbound message for up to the callback
+    timeout (#inc-v2-f567b8b654d5b5d2-83211: 17 stacks in ``done.wait`` under
+    ``finish_aux_call_hooks``). ``to_thread`` keeps the dispatcher — per-call gate, timeout,
+    suppression, bounded abandoned-worker cap — verbatim, moving only the blocking wait onto a
+    helper thread. It copies the caller's contextvars, so profile/hook attribution is unchanged,
+    and a cancelled caller leaves the dispatched call running: observers still get their event.
+    """
+    try:
+        await asyncio.to_thread(_fire, name, **payload)
+    except Exception:
+        logger.warning("%s plugin hook dispatch failed for aux_task=%s; continuing",
+                       name, payload.get("aux_task"), exc_info=True)
+
+
+async def astart_aux_call_hooks(**kw: Any) -> Optional[_AuxCallHooks]:
+    """Async twin of :func:`start_aux_call_hooks` for callers on an event loop."""
+    if not (_has_hook(PRE_AUXILIARY_CALL) or _has_hook(POST_AUXILIARY_CALL)):
+        return None
+    try:
+        hooks = _AuxCallHooks(**kw)
+        await hooks.apre()
+    except Exception:
+        logger.warning("pre_auxiliary_call payload build failed; continuing", exc_info=True)
+        return None
+    return hooks
+
+
+async def afinish_aux_call_hooks(
+    hooks: Optional[_AuxCallHooks], response: Any = None, error: Any = None, *,
+    normalized: Optional[tuple[Any, Any, Optional[dict[str, Any]]]] = None,
+) -> None:
+    """Async twin of :func:`finish_aux_call_hooks` for callers on an event loop."""
+    if hooks is None:
+        return
+    try:
+        await hooks.apost(response, error, normalized=normalized)
+    except Exception:
+        logger.warning("post_auxiliary_call payload build failed; continuing", exc_info=True)
+
+
 async def arun_with_aux_hooks(
     call: Callable[[], Awaitable[Any]], *, aux_task: str, metadata: dict[str, Any], client: Any,
     kwargs: dict[str, Any], provider: str, model: str, api_mode: str,
 ) -> Any:
-    """Async twin of :func:`run_with_aux_hooks`."""
-    hooks = start_aux_call_hooks(aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
-                           provider=provider, model=model, api_mode=api_mode, streaming=False)
+    """Async twin of :func:`run_with_aux_hooks`: the hook pair is dispatched off the running
+    loop, so a slow or stalled subscriber cannot stall the gateway."""
+    hooks = await astart_aux_call_hooks(
+        aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
+        provider=provider, model=model, api_mode=api_mode, streaming=False)
     try:
         response = await call()
     except BaseException as exc:
-        finish_aux_call_hooks(hooks, error=exc)
+        await afinish_aux_call_hooks(hooks, error=exc)
         raise
-    finish_aux_call_hooks(hooks, response=response)
+    await afinish_aux_call_hooks(hooks, response=response)
     return response
 
 
