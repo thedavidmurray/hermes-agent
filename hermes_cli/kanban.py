@@ -732,9 +732,31 @@ def _cmd_unlink(args: argparse.Namespace) -> int:
                       f"Unlinked {args.parent_id} -> {args.child_id}")
 
 
+def _default_max_runtime_seconds() -> Optional[int]:
+    """``kanban.default_max_runtime_seconds`` for a manual claim (None = unbounded).
+
+    Same key and semantics the dispatcher uses, so a card claimed by hand (a
+    control-plane lane, an operator) gets the same per-attempt bound instead of
+    holding a slot forever. Explicit card values still win inside ``claim_task``.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        kanban_cfg = (load_config_readonly() or {}).get("kanban") or {}
+        raw = kanban_cfg.get("default_max_runtime_seconds")
+        if isinstance(raw, bool) or raw in (None, ""):
+            return None
+        value = int(raw)
+    except Exception:
+        return None
+    return value if value > 0 else None
+
+
 def _cmd_claim(args: argparse.Namespace) -> int:
     with kbc.connect_closing() as conn:
-        task = kb.claim_task(conn, args.task_id, ttl_seconds=args.ttl)
+        task = kb.claim_task(
+            conn, args.task_id, ttl_seconds=args.ttl,
+            default_max_runtime_seconds=_default_max_runtime_seconds(),
+        )
         if task is None:
             existing = kb.get_task(conn, args.task_id)
             if existing is None:

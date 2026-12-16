@@ -78,6 +78,9 @@ class DispatchResult:
     reaped_terminal_workers: list[str] = field(default_factory=list)
     """Task ids whose worker outlived its closed run and was terminated by
     :func:`reap_terminal_workers`."""
+    closed_orphan_runs: list[int] = field(default_factory=list)
+    """Run ids left ``running`` for a task that already finished, closed by
+    :func:`close_orphan_runs` with outcome ``reclaimed``."""
     spawned: list[tuple[str, str, str]] = field(default_factory=list)
     """``(task_id, assignee, workspace_path)`` triples."""
     skipped_unassigned: list[str] = field(default_factory=list)
@@ -628,7 +631,7 @@ def heartbeat_worker(
 
 
 def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str]:
-    """Terminate workers whose per-task ``max_runtime_seconds`` has elapsed.
+    """Terminate workers whose per-attempt ``max_runtime_seconds`` has elapsed.
 
     SIGTERM, short grace, then SIGKILL. Emits ``timed_out`` and restores the
     task's source phase so the next tick re-spawns the same kind of worker —
@@ -640,12 +643,17 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
     host_prefix = _kb._host_prefix()
 
     rows = conn.execute(
+        # The bound is per attempt: ``kanban.default_max_runtime_seconds`` is stamped on the
+        # task_runs row at claim (tasks.max_runtime_seconds stays NULL), so the run value wins and
+        # an explicit card value remains the fallback. COALESCE keeps pre-default runs killable.
         "SELECT t.id, t.worker_pid, t.worker_started_at, "
         "       COALESCE(r.started_at, t.started_at) AS active_started_at, "
-        "       t.max_runtime_seconds, t.claim_lock "
+        "       COALESCE(r.max_runtime_seconds, t.max_runtime_seconds) AS max_runtime_seconds, "
+        "       r.max_runtime_seconds AS run_max_runtime, t.claim_lock "
         "FROM tasks t "
         "LEFT JOIN task_runs r ON r.id = t.current_run_id "
-        "WHERE t.status = 'running' AND t.max_runtime_seconds IS NOT NULL "
+        "WHERE t.status = 'running' "
+        "  AND COALESCE(r.max_runtime_seconds, t.max_runtime_seconds) IS NOT NULL "
         "  AND COALESCE(r.started_at, t.started_at) IS NOT NULL "
         "  AND t.worker_pid IS NOT NULL"
     ).fetchall()
@@ -685,7 +693,12 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
             if _worker_alive(pid, started_at):
                 killed = _sigkill(kill, pid)
 
-        error = f"elapsed {int(elapsed)}s > limit {limit}s"
+        # Name the source when the attempt ran on the board default rather than the card's own
+        # field: the card still reads as "unset", so the run row is the only evidence.
+        from_run_row = _kb._row_get(row, "run_max_runtime") is not None
+        error = f"elapsed {int(elapsed)}s > limit {limit}s" + (
+            " (board default)" if from_run_row else ""
+        )
         with _kb.write_txn(conn):
             # Again under the write lock, after the kill wait: an interpreter that bound
             # meanwhile is invisible to the pid/claim CAS below. Host-local by the filter above.
@@ -705,6 +718,7 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
                     "pid": pid,
                     "elapsed_seconds": int(elapsed),
                     "limit_seconds": limit,
+                    "limit_origin": "run" if from_run_row else "task",
                     "sigkill": killed,
                     "retry_status": retry_status,
                 }
@@ -1874,6 +1888,7 @@ def dispatch_once(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
+    default_max_runtime_seconds: Optional[int] = None,
 ) -> DispatchResult:
     """Run one dispatcher tick under the board's single-writer lock.
 
@@ -1882,6 +1897,11 @@ def dispatch_once(
     frames. The loser returns an empty ``DispatchResult`` with
     ``skipped_locked=True`` and writes nothing; the lock is keyed on the
     resolved DB path so unrelated boards tick in parallel.
+
+    ``default_max_runtime_seconds`` is the board-level per-attempt bound
+    (``kanban.default_max_runtime_seconds``): it is stamped on the run row of a
+    card that sets no ``max_runtime_seconds``, is skipped for goal-mode cards, and
+    never overrides an explicit card value. ``None`` leaves attempts unbounded.
     """
     def _locked_tick() -> DispatchResult:
         return _dispatch_once_locked(
@@ -1897,6 +1917,7 @@ def dispatch_once(
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
             reconcile_orphans=reconcile_orphans,
+            default_max_runtime_seconds=default_max_runtime_seconds,
         )
 
     try:
@@ -1946,6 +1967,7 @@ def _dispatch_lane_task(
     spawn_fn,
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
+    default_max_runtime_seconds: Optional[int] = None,
 ) -> bool:
     """Guard, claim, resolve the workspace and spawn one ready/review row.
     Returns True when a spawn slot was consumed (real or ``dry_run``); every
@@ -2006,7 +2028,10 @@ def _dispatch_lane_task(
         _count_spawn(assignee)
         return True
     claim = _kb.claim_review_task if lane == "review" else _kb.claim_task  # reassigned since the gates: CAS loses (#147534)
-    claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
+    claimed = claim(
+        conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee,
+        default_max_runtime_seconds=default_max_runtime_seconds,
+    )
     if claimed is None:
         return False
     try:
@@ -2070,6 +2095,60 @@ def _dispatch_lane_task(
         return False
 
 
+def close_orphan_runs(conn: sqlite3.Connection) -> list[int]:
+    """Close run rows still ``running`` for a task that already finished.
+
+    The terminal transition (``kanban_complete`` / ``kanban_block`` / archive) is
+    what closes the attempt row. When that act never ran — SIGKILL, host reboot,
+    a crash between the task update and ``_end_run`` — the row stays
+    ``status='running', ended_at IS NULL`` forever and skews per-attempt
+    telemetry (live examples: runs 56819/58149). Only rows whose task is
+    ``done``/``archived`` are touched; a genuinely running task keeps its open
+    run. ``workers`` is never signalled here: callers reap those separately.
+    """
+    rows = conn.execute(
+        "SELECT r.id, r.task_id, t.status AS task_status "
+        "FROM task_runs r JOIN tasks t ON t.id = r.task_id "
+        "WHERE r.status = 'running' AND r.ended_at IS NULL "
+        "  AND t.status IN ('done', 'archived')"
+    ).fetchall()
+    if not rows:
+        return []
+    now = int(time.time())
+    closed: list[int] = []
+    with _kb.write_txn(conn):
+        for row in rows:
+            reason = (
+                f"orphaned run: task {row['task_id']} is {row['task_status']} but attempt "
+                f"{row['id']} was never ended"
+            )
+            cur = conn.execute(
+                "UPDATE task_runs SET status = 'reclaimed', outcome = 'reclaimed', "
+                "  ended_at = ?, claim_expires = NULL, error = ? "
+                "WHERE id = ? AND status = 'running' AND ended_at IS NULL",
+                (now, reason, row["id"]),
+            )
+            if cur.rowcount != 1:
+                continue
+            # A finished task must not point at an attempt row any more; clearing it here keeps
+            # ``current_run_id`` honest for the next reader without touching task status.
+            conn.execute(
+                "UPDATE tasks SET current_run_id = NULL WHERE id = ? AND current_run_id = ?",
+                (row["task_id"], row["id"]),
+            )
+            _kb._append_event(
+                conn, row["task_id"], "run_reclaimed",
+                {"run_id": row["id"], "reason": "orphan_running_run_on_finished_task",
+                 "task_status": row["task_status"]},
+                run_id=row["id"],
+            )
+            closed.append(int(row["id"]))
+    if closed:
+        _kb._log.warning("kanban: closed %d orphaned running run(s) on finished tasks: %s",
+                         len(closed), closed)
+    return closed
+
+
 def _run_reclaim_phase(
     conn: sqlite3.Connection,
     result: DispatchResult,
@@ -2082,6 +2161,7 @@ def _run_reclaim_phase(
     """Reclaim stale/orphaned/crashed/timed-out running tasks, then promote."""
     reap_worker_zombies()
     result.reaped_terminal_workers = reap_terminal_workers(conn)
+    result.closed_orphan_runs = close_orphan_runs(conn)
     result.reclaimed = _kb.release_stale_claims(conn, failure_limit=failure_limit)
     if reconcile_orphans:
         result.reconciled_orphans = reconcile_orphaned_running(conn)
@@ -2237,6 +2317,7 @@ def _dispatch_once_locked(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
+    default_max_runtime_seconds: Optional[int] = None,
 ) -> DispatchResult:
     """One dispatcher tick: reclaim stale/crashed running tasks, promote
     todo -> ready, then atomically claim each spawnable ready/review row and
@@ -2292,6 +2373,7 @@ def _dispatch_once_locked(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+        default_max_runtime_seconds=default_max_runtime_seconds,
     )
     default_assignee = _resolve_default_assignee(default_assignee)
     spawned = 0

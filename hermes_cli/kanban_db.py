@@ -2158,9 +2158,34 @@ def unsatisfied_parents(conn: sqlite3.Connection, task_id: str) -> list[tuple[st
     return [(row["id"], row["status"]) for row in rows]
 
 
+def _effective_max_runtime_seconds(
+    trow: Optional[sqlite3.Row], default_max_runtime_seconds: Optional[int],
+) -> Optional[int]:
+    """Runtime bound for the attempt being opened, or ``None`` for unbounded.
+
+    Precedence: an explicit ``tasks.max_runtime_seconds`` always wins (including
+    a value larger than the board default), a goal-mode card is exempt because
+    ``goal_max_turns`` is its budget, otherwise ``kanban.default_max_runtime_seconds``
+    applies. The result is stamped on the RUN row, never on the task row, so the
+    card still reads as "unset" and a config change lands on its next attempt.
+    """
+    if trow is not None and trow["max_runtime_seconds"] is not None:
+        return int(trow["max_runtime_seconds"])
+    if trow is not None and bool(trow["goal_mode"]):
+        return None
+    if not default_max_runtime_seconds:
+        return None
+    try:
+        default = int(default_max_runtime_seconds)
+    except (TypeError, ValueError):
+        return None
+    return default if default > 0 else None
+
+
 def _claim_and_open_run(
     conn: sqlite3.Connection, task_id: str, source_status: str, lock: str, expires: int, now: int,
     *, event_extra: Optional[dict] = None, expect_assignee: Optional[str] = None,
+    default_max_runtime_seconds: Optional[int] = None,
 ) -> Optional[int]:
     """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a
     run row, emit ``claimed``; None when the CAS lost. Caller holds the txn."""
@@ -2180,9 +2205,10 @@ def _claim_and_open_run(
     if cur.rowcount != 1:
         return None
     trow = conn.execute(
-        "SELECT assignee, max_runtime_seconds, current_step_key "
+        "SELECT assignee, max_runtime_seconds, goal_mode, current_step_key "
         "FROM tasks WHERE id = ?", (task_id,),
     ).fetchone()
+    run_max_runtime = _effective_max_runtime_seconds(trow, default_max_runtime_seconds)
     # Durable steps (docs/design/run-steps-resume.md §3): with ``kanban.durable_steps`` on, the run
     # checkpoints, and a claim after a checkpointed crash resumes it. Decided here, inside the claim
     # txn, for both lanes; with the flag off nothing below runs and the claim is unchanged.
@@ -2199,7 +2225,7 @@ def _claim_and_open_run(
         """,
         (
             task_id, trow["assignee"] if trow else None, trow["current_step_key"] if trow else None,
-            lock, expires, trow["max_runtime_seconds"] if trow else None, now,
+            lock, expires, run_max_runtime, now,
         ),
     )
     run_id = run_cur.lastrowid
@@ -2219,11 +2245,15 @@ def _claim_and_open_run(
 def claim_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
+    default_max_runtime_seconds: Optional[int] = None,
 ) -> Optional[Task]:
     """Atomically transition ``ready -> running``.
 
     Returns the claimed ``Task`` on success, ``None`` if the task was
     already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).
+    ``default_max_runtime_seconds`` is the board default stamped on this
+    attempt's run row when the card sets no bound (see
+    :func:`_effective_max_runtime_seconds`); ``None`` keeps it unbounded.
     """
     now = int(time.time())
     lock = claimer or _claimer_id()
@@ -2243,7 +2273,7 @@ def claim_task(
         _reclaim_dangling_run(
             conn, task_id, statuses=("ready",), now=now, note="invariant recovery on re-claim",
         )
-        run_id = _claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee)
+        run_id = _claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee, default_max_runtime_seconds=default_max_runtime_seconds)
         if run_id is None:
             return None
         claimed = get_task(conn, task_id)
@@ -2254,6 +2284,7 @@ def claim_task(
 def claim_review_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
+    default_max_runtime_seconds: Optional[int] = None,
 ) -> Optional[Task]:
     """Atomic ``review -> running`` (None when lost). Parents are re-checked
     (one may have reopened meanwhile) and a NEW run tracks the reviewer
@@ -2275,7 +2306,7 @@ def claim_review_task(
             return None
         run_id = _claim_and_open_run(
             conn, task_id, "review", lock, expires, now, event_extra={"source_status": "review"},
-            expect_assignee=expect_assignee)
+            expect_assignee=expect_assignee, default_max_runtime_seconds=default_max_runtime_seconds)
         if run_id is None:
             return None
         return get_task(conn, task_id)
@@ -3912,6 +3943,22 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
 
 # --- Worker context builder (what a spawned worker sees) ---
 
+def _active_run_max_runtime(conn: sqlite3.Connection, task: Task) -> Optional[int]:
+    """The bound stamped on this attempt's run row (board default included), if any.
+
+    ``tasks.max_runtime_seconds`` stays NULL when the board default supplies the
+    bound, so the run row is the only place the worker's real deadline lives.
+    """
+    if task.current_run_id is None:
+        return None
+    row = conn.execute(
+        "SELECT max_runtime_seconds FROM task_runs WHERE id = ?", (task.current_run_id,),
+    ).fetchone()
+    if row is None or row["max_runtime_seconds"] is None:
+        return None
+    return int(row["max_runtime_seconds"])
+
+
 def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
     """Everything a worker should read about its task: header, body,
     attachments, prior attempts, done-parent handoffs, the assignee's recent
@@ -3927,7 +3974,7 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
     lines: list[str] = []
-    _ctx_header(lines, task)
+    _ctx_header(lines, task, max_runtime_seconds=_active_run_max_runtime(conn, task))
     _ctx_attachments(lines, list_attachments(conn, task_id))
     _ctx_prior_attempts(lines, conn, task_id, now)
     _ctx_parent_results(lines, conn, task_id, now)

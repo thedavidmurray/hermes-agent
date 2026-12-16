@@ -46,6 +46,9 @@ class _DispatcherSettings:
     reconcile_orphans: bool
     default_assignee: Optional[str]
     max_in_progress_per_profile: Optional[int]
+    default_max_runtime_seconds: Optional[int] = None
+    """``kanban.default_max_runtime_seconds``: bound stamped on an attempt whose
+    card sets none (goal-mode cards exempt). ``None`` = unbounded, today's shape."""
 
 
 def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettings:
@@ -96,6 +99,27 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
                        "disabling stale detection", raw_stale)
         stale_timeout_seconds = 0
 
+    # Per-attempt runtime bound for cards that set none. 0/absent/invalid means
+    # "no default" (today's behaviour) so an install without the key is unchanged.
+    raw_default_runtime = kanban_cfg.get("default_max_runtime_seconds", 0)
+    try:
+        # bool is an int subclass and ``default_max_runtime_seconds: yes`` is a typo,
+        # not a one-second bound.
+        if isinstance(raw_default_runtime, bool):
+            raise TypeError(raw_default_runtime)
+        default_max_runtime_seconds = int(raw_default_runtime or 0)
+    except (TypeError, ValueError):
+        logger.warning("kanban dispatcher: invalid kanban.default_max_runtime_seconds=%r; "
+                       "no default runtime bound", raw_default_runtime)
+        default_max_runtime_seconds = 0
+    if default_max_runtime_seconds < 0:
+        logger.warning("kanban dispatcher: kanban.default_max_runtime_seconds=%r is negative; "
+                       "no default runtime bound", raw_default_runtime)
+        default_max_runtime_seconds = 0
+    if default_max_runtime_seconds:
+        logger.info("kanban dispatcher: default_max_runtime_seconds=%d (applies to non-goal "
+                    "cards with no max_runtime_seconds)", default_max_runtime_seconds)
+
     # Fallback profile for tasks created without an assignee (e.g. via the
     # dashboard). Empty (the schema default) keeps skipping them.
     # When set, the dispatcher applies it to unassigned ready tasks instead of skipping them indefinitely
@@ -119,6 +143,7 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
         # Per-profile concurrency cap: no single profile's local model / API
         # quota / browser pool gets overwhelmed by a fan-out.
         max_in_progress_per_profile=_positive_int_setting(kanban_cfg, "max_in_progress_per_profile"),
+        default_max_runtime_seconds=default_max_runtime_seconds or None,
     )
 
 

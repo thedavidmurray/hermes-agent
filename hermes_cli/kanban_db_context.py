@@ -84,7 +84,9 @@ def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
     )
 
 
-def _ctx_header(lines: list[str], task: Task) -> None:
+def _ctx_header(
+    lines: list[str], task: Task, *, max_runtime_seconds: Optional[int] = None,
+) -> None:
     lines.append(f"# Kanban task {task.id}: {task.title}")
     lines.append("")
     lines.append(f"Assignee: {task.assignee or '(unassigned)'}")
@@ -92,12 +94,17 @@ def _ctx_header(lines: list[str], task: Task) -> None:
     if task.tenant:
         lines.append(f"Tenant:   {task.tenant}")
     lines.append(f"Workspace: {task.workspace_kind} @ {task.workspace_path or '(unresolved)'}")
-    if task.max_runtime_seconds is not None:
+    # The board default is stamped on the run row, not on ``tasks``: prefer the
+    # value the caller read from the open run so the worker paces itself against
+    # the deadline it will actually be killed at.
+    bound = max_runtime_seconds if max_runtime_seconds is not None else task.max_runtime_seconds
+    if bound is not None:
         terminal_timeout = _kb._worker_terminal_timeout_env(
-            task.max_runtime_seconds, os.environ.get("TERMINAL_TIMEOUT"),
+            bound, os.environ.get("TERMINAL_TIMEOUT"),
         )
         effective_terminal_timeout = terminal_timeout or os.environ.get("TERMINAL_TIMEOUT")
-        lines.append(f"Max runtime: {task.max_runtime_seconds}s")
+        origin = "" if task.max_runtime_seconds is not None else " (board default)"
+        lines.append(f"Max runtime: {bound}s{origin}")
         if effective_terminal_timeout:
             lines.append(f"Terminal timeout: {effective_terminal_timeout}s")
     if task.branch_name:
