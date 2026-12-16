@@ -88,11 +88,14 @@ _store = get_runtime_store()
 
 
 _KEEPALIVE_RPC_TIMEOUT = 30.0
-# A keepalive probe whose deadline callback runs this many seconds *late* did not meet a slow server:
+# A keepalive probe whose deadline callback runs this many seconds *late* did not meet a slow peer:
 # the event loop was blocked, so ``asyncio.wait_for``'s timer could not fire on time. Treating that as
-# a connection failure reconnect-storms every MCP server on one stalled loop (a multiplexed gateway
-# hosts a connection per profile; one blocked loop failed all 20 tldraw connections at once on
-# 2026-12-15 14:38). Such a probe is retried in place instead of marking the connection suspect.
+# a connection failure tears down every MCP connection multiplexed onto that loop at once, though only
+# the loop was at fault. Such a probe is retried in place instead of marking the connection suspect.
+# Measured shape of the 2026-12-15 14:38 incident (inc-v2-ef02be16ac0b2e3c-83211): one gateway process,
+# 20 tldraw connections, 20 timeouts staggered 14:38:21,353-14:38:49,680 and none at the loop-resume
+# instants. Probe lateness was never logged, so that incident's cause stays undetermined: this policy
+# covers only the measurably-late case (see the correction note in the lane's RCA).
 _KEEPALIVE_LOOP_STALL_SLACK = 5.0
 _KEEPALIVE_STALL_RETRIES = 2
 
@@ -351,8 +354,8 @@ class MCPServerTask:
 
         Raises only for failures that mean the connection is bad. A ``TimeoutError`` whose deadline
         callback arrived ``_KEEPALIVE_LOOP_STALL_SLACK`` seconds late is reported as a blocked event
-        loop and retried in place: reconnect-storming every MCP server in a multiplexed gateway on one
-        stalled loop throws away healthy sessions (each retry costs one probe, not a full reconnect).
+        loop and retried in place: a stalled loop otherwise fails every MCP connection multiplexed onto
+        it at once, throwing away healthy sessions (each retry costs one probe, no reconnect).
         """
         probe_started = time.monotonic()
         try:
