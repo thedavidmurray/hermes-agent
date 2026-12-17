@@ -360,7 +360,7 @@ def test_review_requested_event_is_claimable_for_wake(kanban_home: Path) -> None
             "completed", "blocked", "gave_up", "crashed", "timed_out",
             "review_requested",
         )
-        _old, _new, events = kbn.claim_unseen_events_for_sub(
+        claim = kbn.claim_unseen_events_for_sub(
             conn,
             task_id=tid,
             platform="slack",
@@ -368,7 +368,8 @@ def test_review_requested_event_is_claimable_for_wake(kanban_home: Path) -> None
             thread_id="T1",
             kinds=terminal_kinds,
         )
-        kinds_seen = [e.kind for e in events]
+        assert claim is not None
+        kinds_seen = [e.kind for e in claim.events]
         assert "review_requested" in kinds_seen
         # Task is parked in review — the subscription must survive (only
         # done/archived tears it down), so subsequent cycles still wake.

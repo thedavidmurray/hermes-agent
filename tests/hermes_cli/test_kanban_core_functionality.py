@@ -150,54 +150,46 @@ def test_notify_sub_crud(kanban_home):
 
 
 def test_notify_claim_is_single_owner_and_rewindable(kanban_home):
+    """Fenced-lease contract: a claim leases the range without moving the
+    cursor, a concurrent claimant is fenced out, release hands the same range
+    back, and only confirm advances ``last_event_id``."""
+    ident = dict(task_id=None, platform="telegram", chat_id="123")
+    kinds = ["completed", "blocked"]
     conn1 = kbc.connect()
     conn2 = kbc.connect()
     try:
         tid = kb.create_task(conn1, title="x", assignee="w")
+        ident["task_id"] = tid
         kbn.add_notify_sub(conn1, task_id=tid, platform="telegram", chat_id="123")
         # New subs start caught up at the task's current MAX(task_events.id)
         # (the `created` event) — issue #29905.
         initial_cursor = int(kbn.list_notify_subs(conn1, tid)[0]["last_event_id"])
         kb.complete_task(conn1, tid, result="ok")
 
-        old_cursor, claimed_cursor, events = kbn.claim_unseen_events_for_sub(
-            conn1,
-            task_id=tid,
-            platform="telegram",
-            chat_id="123",
-            kinds=["completed", "blocked"],
-        )
-        assert old_cursor == initial_cursor
-        assert claimed_cursor > old_cursor
-        assert [ev.kind for ev in events] == ["completed"]
+        claim = kbn.claim_unseen_events_for_sub(conn1, kinds=kinds, **ident)
+        assert claim is not None
+        assert claim.old_cursor == initial_cursor
+        assert claim.pending_cursor > claim.old_cursor
+        assert [ev.kind for ev in claim.events] == ["completed"]
+        # Claiming leases the range; the durable cursor has not moved yet.
+        assert int(kbn.list_notify_subs(conn1, tid)[0]["last_event_id"]) == initial_cursor
 
-        # A concurrent notifier instance sees the advanced cursor and cannot
-        # claim/send the same event range.
-        _, _, duplicate_events = kbn.claim_unseen_events_for_sub(
-            conn2,
-            task_id=tid,
-            platform="telegram",
-            chat_id="123",
-            kinds=["completed", "blocked"],
-        )
-        assert duplicate_events == []
+        # A concurrent notifier instance is fenced out while the lease lives.
+        assert kbn.claim_unseen_events_for_sub(conn2, kinds=kinds, **ident) is None
 
-        assert kbn.rewind_notify_cursor(
-            conn1,
-            task_id=tid,
-            platform="telegram",
-            chat_id="123",
-            claimed_cursor=claimed_cursor,
-            old_cursor=old_cursor,
-        ) is True
-        _, retried_events = kbn.unseen_events_for_sub(
-            conn2,
-            task_id=tid,
-            platform="telegram",
-            chat_id="123",
-            kinds=["completed", "blocked"],
-        )
-        assert [ev.kind for ev in retried_events] == ["completed"]
+        # Releasing (send failed) hands the SAME range back, cursor unchanged.
+        assert kbn.release_notify_claim(conn1, claim_token=claim.token, **ident) is True
+        assert int(kbn.list_notify_subs(conn1, tid)[0]["last_event_id"]) == initial_cursor
+        retry = kbn.claim_unseen_events_for_sub(conn2, kinds=kinds, **ident)
+        assert retry is not None
+        assert retry.token != claim.token
+        assert [ev.id for ev in retry.events] == [ev.id for ev in claim.events]
+
+        # The stale token can no longer confirm; the live one advances the cursor.
+        assert kbn.confirm_notify_claim(conn1, claim_token=claim.token, **ident) is False
+        assert kbn.confirm_notify_claim(conn2, claim_token=retry.token, **ident) is True
+        assert int(kbn.list_notify_subs(conn1, tid)[0]["last_event_id"]) == retry.pending_cursor
+        assert kbn.claim_unseen_events_for_sub(conn1, kinds=kinds, **ident) is None
     finally:
         conn1.close()
         conn2.close()
