@@ -1668,6 +1668,12 @@ class TestRespawnStormBreaker:
 
 
 class TestLaunchdPlistRespawnGovernance:
+    @pytest.fixture(autouse=True)
+    def _isolate_store_python(self, monkeypatch):
+        # These tests inspect launchd policy, not the machine's PM installation.
+        # HERMES_HOME alone does not redirect resolve_store_python(PROJECT_ROOT).
+        monkeypatch.setattr("hermes_cli._launchers.resolve_store_python", lambda _root: None)
+
     def test_plist_has_throttle_interval(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         from hermes_cli.gateway import generate_launchd_plist
