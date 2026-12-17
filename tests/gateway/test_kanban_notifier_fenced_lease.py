@@ -294,3 +294,68 @@ def test_notifier_module_imports_without_the_connect_helpers():
     import gateway.kanban_watchers_notifier as notifier
 
     assert notifier is not None
+
+
+# -- retry-counter reset ----------------------------------------------------
+
+
+def test_successful_non_wake_delivery_resets_the_retry_counter(tmp_path, monkeypatch):
+    """A landed non-wake delivery clears ``sub_fail_counts`` (defect F1).
+
+    ``sub_fail_counts`` is an in-process dict and ``MAX_SEND_FAILURES`` must
+    count *consecutive* failures: a subscription that once accumulated failures
+    would otherwise be dropped after 12 cumulative ones and silently stop
+    receiving notifications. ``confirm()`` is the success settlement for every
+    delivery that is not a requested wake (that branch clears on its own), so
+    the reset belongs immediately after it. This tick uses the
+    ping-already-landed / claim-resettled shape (the ping checkpoint outlives a
+    lost confirm), where ``_send_pings`` sends nothing and cannot clear.
+    """
+    import asyncio
+
+    from tests.gateway.test_kanban_notifier_wake_only_ordering import (
+        RecordingAdapter,
+        _make_runner,
+        _run_one_notifier_tick,
+    )
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "counter-reset.db"))
+    kb.init_db()
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(
+            conn, title="counter reset task", assignee="worker",
+            session_id="agent:main:telegram:dm:chat-1",
+        )
+        kbn.add_notify_sub(
+            conn, task_id=tid, platform="telegram", chat_id="chat-1",
+            chat_type="dm", delivery_mode="notify",
+        )
+        kb._append_event(conn, tid, kind="completed")
+        event_id = int(conn.execute(
+            "SELECT MAX(id) AS id FROM task_events WHERE task_id = ?", (tid,)
+        ).fetchone()["id"])
+        # The ping landed on an earlier tick whose confirm was lost.
+        kbn.record_notify_ping(
+            conn, task_id=tid, platform="telegram", chat_id="chat-1", event_id=event_id,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    runner._kanban_sub_fail_counts[(tid, "telegram", "chat-1", "")] = 3
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert adapter.sent == [], "the ping checkpoint must suppress a resend"
+    assert adapter.handled == [], "notify mode requests no wake"
+    conn = kbc.connect()
+    try:
+        assert _claim(conn, tid) is None, "the claim must settle as delivered"
+    finally:
+        conn.close()
+    assert runner._kanban_sub_fail_counts == {}, (
+        "a landed delivery must reset the retry counter; otherwise the sub is "
+        "dropped after MAX_SEND_FAILURES cumulative instead of consecutive failures"
+    )

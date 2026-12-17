@@ -863,6 +863,8 @@ class _KanbanNotification:
         # Delivery complete: settle the fenced lease (advance the cursor to the
         # claimed range). A crash before this point redelivers the same events.
         await self.confirm()
+        # A landed delivery resets the retry counter regardless of adapter kind.
+        self.clear_failures()
         # Unsubscribe only on archive; ``done`` is reversible.
         if self.task and self.task.status == "archived":
             await self.unsub()
