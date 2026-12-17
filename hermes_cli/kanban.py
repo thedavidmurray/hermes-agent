@@ -741,14 +741,11 @@ def _default_max_runtime_seconds() -> Optional[int]:
     """
     try:
         from hermes_cli.config import load_config_readonly
+        from hermes_cli.kanban_db_dispatch import resolve_board_default_runtime
         kanban_cfg = (load_config_readonly() or {}).get("kanban") or {}
-        raw = kanban_cfg.get("default_max_runtime_seconds")
-        if isinstance(raw, bool) or raw in (None, ""):
-            return None
-        value = int(raw)
     except Exception:
         return None
-    return value if value > 0 else None
+    return resolve_board_default_runtime(kanban_cfg.get("default_max_runtime_seconds"))
 
 
 def _cmd_claim(args: argparse.Namespace) -> int:

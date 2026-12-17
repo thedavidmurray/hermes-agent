@@ -14,7 +14,9 @@ a run belonging to a genuinely running task is never touched.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -135,13 +137,66 @@ def test_enforce_kills_attempt_running_on_the_board_default(kanban_home, monkeyp
         assert kb.get_task(conn, tid).status == "ready"
         event = next(e for e in kb.list_events(conn, tid) if e.kind == "timed_out")
         assert event.payload["limit_seconds"] == 5
-        assert event.payload["limit_origin"] == "run"
+        assert event.payload["limit_origin"] == "board_default"
         assert event.payload["retry_status"] == "ready"
         # The run row is where the kill reason (and its provenance) is durable.
         run = conn.execute(
             "SELECT * FROM task_runs ORDER BY id DESC LIMIT 1").fetchone()
         assert run["outcome"] == "timed_out" and run["max_runtime_seconds"] == 5
         assert "board default" in run["error"]
+
+
+@pytest.mark.parametrize("card_limit,board_default,goal", [
+    (20000, 7200, False),   # card bound above a configured default
+    (20000, None, False),   # no board default exists at all
+    (5, 7200, True),        # goal-mode card with its own bound
+])
+def test_enforce_never_calls_a_card_bound_the_board_default(
+    kanban_home, monkeypatch, card_limit, board_default, goal,
+):
+    """The run row is stamped for card bounds too, so only ``tasks`` proves the origin.
+
+    A run-row value used to be read as "the card is unset", which mislabelled every
+    explicitly-bounded card (including one on a board with no default configured).
+    """
+    monkeypatch.setattr(kb, "_pid_alive", lambda pid: False)
+    killed = []
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="card knows its own limit", assignee="worker",
+            max_runtime_seconds=card_limit, goal_mode=goal,
+        )
+        kb.claim_task(conn, tid, default_max_runtime_seconds=board_default)
+        run_id = _run_row(conn, tid)["id"]
+        assert _run_row(conn, tid)["max_runtime_seconds"] == card_limit
+
+        kbd._set_worker_pid(conn, tid, os.getpid())
+        started = int(time.time()) - (card_limit + 10)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET started_at = ? WHERE id = ?", (started, tid))
+            conn.execute("UPDATE task_runs SET started_at = ? WHERE id = ?", (started, run_id))
+
+        timed_out = kbd.enforce_max_runtime(
+            conn, signal_fn=lambda pid, sig: killed.append((pid, sig)),
+        )
+
+        assert timed_out == [tid]
+        # Kill path unchanged: SIGTERM, then the breaker's bookkeeping.
+        assert killed == [(os.getpid(), 15)]
+        run = conn.execute("SELECT * FROM task_runs WHERE id = ?", (run_id,)).fetchone()
+        assert run["outcome"] == "timed_out" and run["max_runtime_seconds"] == card_limit
+        # Exact elapsed second depends on the wall clock, the provenance does not.
+        assert re.fullmatch(
+            rf"elapsed \d+s > limit {card_limit}s", run["error"] or ""
+        ), f"card bound mislabelled: {run['error']!r}"
+        assert "(board default)" not in run["error"]
+        assert json.loads(run["metadata"])["limit_origin"] == "task"
+        event = next(e for e in kb.list_events(conn, tid) if e.kind == "timed_out")
+        assert event.payload["limit_origin"] == "task"
+        assert event.payload["limit_seconds"] == card_limit
+        # The card's own field was never overwritten by the attempt's bound.
+        assert kb.get_task(conn, tid).max_runtime_seconds == card_limit
 
 
 def test_no_default_means_no_kill(kanban_home, monkeypatch):
@@ -314,6 +369,33 @@ def test_settings_flow_into_the_tick(kanban_home, monkeypatch):
     assert isinstance(res, kb.DispatchResult)
     assert captured["default_max_runtime_seconds"] == 7200
     assert "interval" not in captured
+
+
+@pytest.mark.parametrize(
+    "raw", [7200, "7200", 0, "0", "", -5, "abc", True, False, None, 1.5],
+)
+def test_manual_readers_match_the_gateway(monkeypatch, raw):
+    """``dispatch``/``claim`` must not read the key differently from the gateway.
+
+    ``bool`` is an ``int`` subclass, so ``default_max_runtime_seconds: yes`` used to
+    become a one-second bound on manually dispatched attempts while the gateway
+    treated it as "no default" (rejected) and ``claim`` as absent.
+    """
+    from gateway import kanban_watchers_dispatcher as kwd
+    from hermes_cli import config as cfgmod
+    from hermes_cli import kanban as kcli
+    from hermes_cli import kanban_ops as ko
+
+    kanban_cfg = {} if raw is None else {"default_max_runtime_seconds": raw}
+    monkeypatch.setattr(kbd, "resolve_max_in_progress", lambda explicit=None: explicit)
+    monkeypatch.setattr(cfgmod, "load_config", lambda: {"kanban": dict(kanban_cfg)})
+    monkeypatch.setattr(cfgmod, "load_config_readonly", lambda: {"kanban": dict(kanban_cfg)})
+
+    gateway = kwd._resolve_dispatcher_settings(dict(kanban_cfg), kbd).default_max_runtime_seconds
+    assert ko._cmd_dispatch_config()["default_max_runtime_seconds"] == gateway
+    assert kcli._default_max_runtime_seconds() == gateway
+    if isinstance(raw, bool):
+        assert gateway is None
 
 
 def test_cli_claim_reads_the_same_key(monkeypatch):

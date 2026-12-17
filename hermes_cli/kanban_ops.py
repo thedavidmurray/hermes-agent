@@ -57,35 +57,55 @@ def _cmd_tail(args: argparse.Namespace) -> int:
     return _poll_loop(args.interval, tick)
 
 
+def _cmd_dispatch_config() -> dict:
+    """Settings ``hermes kanban dispatch`` takes from the ``kanban`` config section.
+
+    Same semantics as the gateway dispatch path, including the per-attempt bound for
+    cards that set none (``None`` = unbounded). Extracted so tests can drive the real
+    readers instead of a copy of the expression.
+    """
+    defaults = {
+        "default_assignee": None,
+        "max_in_progress_per_profile": None,
+        "max_in_progress": None,
+        "max_spawn": None,
+        "default_max_runtime_seconds": None,
+    }
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config()
+        kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+        return {
+            "default_assignee": (kanban_cfg.get("default_assignee") or "").strip() or None,
+            "max_in_progress_per_profile": kbd._positive_int(
+                kanban_cfg.get("max_in_progress_per_profile"), None
+            ),
+            # Memory-derived default when unset — same fallback the gateway applies.
+            "max_in_progress": kbd.resolve_max_in_progress(
+                kbd._positive_int(kanban_cfg.get("max_in_progress"), None)
+            ),
+            "max_spawn": kbd._positive_int(kanban_cfg.get("max_spawn"), None),
+            # A bool is a config typo, not a one-second bound (gateway/claim parity).
+            "default_max_runtime_seconds": kbd.resolve_board_default_runtime(
+                kanban_cfg.get("default_max_runtime_seconds")
+            ),
+        }
+    except Exception:
+        return defaults
+
+
 def _cmd_dispatch(args: argparse.Namespace) -> int:
     # Honour kanban.default_assignee, kanban.max_in_progress,
     # kanban.max_in_progress_per_profile, kanban.default_max_runtime_seconds and
     # kanban.max_spawn with the same semantics as the gateway dispatch path.
-    try:
-        from hermes_cli.config import load_config
-        _cfg = load_config()
-        _kanban_cfg = _cfg.get("kanban", {}) if isinstance(_cfg, dict) else {}
-        default_assignee = (_kanban_cfg.get("default_assignee") or "").strip() or None
-        max_in_progress_per_profile = kbd._positive_int(
-            _kanban_cfg.get("max_in_progress_per_profile"), None
-        )
-        # Memory-derived default when unset — same fallback the gateway applies.
-        max_in_progress = kbd.resolve_max_in_progress(
-            kbd._positive_int(_kanban_cfg.get("max_in_progress"), None)
-        )
-        # CLI --max is the more explicit signal, so it wins over kanban.max_spawn.
-        cli_max = getattr(args, "max", None)
-        max_spawn = (
-            cli_max if cli_max is not None else kbd._positive_int(_kanban_cfg.get("max_spawn"), None)
-        )
-        # Per-attempt bound for cards that set none; None = unbounded (gateway parity).
-        default_max_runtime_seconds = kbd._positive_int(
-            _kanban_cfg.get("default_max_runtime_seconds"), None
-        )
-    except Exception:
-        default_assignee = max_in_progress_per_profile = max_in_progress = None
-        max_spawn = getattr(args, "max", None)
-        default_max_runtime_seconds = None
+    settings = _cmd_dispatch_config()
+    default_assignee = settings["default_assignee"]
+    max_in_progress_per_profile = settings["max_in_progress_per_profile"]
+    max_in_progress = settings["max_in_progress"]
+    # CLI --max is the more explicit signal, so it wins over kanban.max_spawn.
+    cli_max = getattr(args, "max", None)
+    max_spawn = cli_max if cli_max is not None else settings["max_spawn"]
+    default_max_runtime_seconds = settings["default_max_runtime_seconds"]
     with kbc.connect_closing() as conn:
         res = kbd.dispatch_once(
             conn,

@@ -646,10 +646,14 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
         # The bound is per attempt: ``kanban.default_max_runtime_seconds`` is stamped on the
         # task_runs row at claim (tasks.max_runtime_seconds stays NULL), so the run value wins and
         # an explicit card value remains the fallback. COALESCE keeps pre-default runs killable.
+        # ``task_max_runtime`` is read for provenance only: the run row is stamped for card-supplied
+        # bounds too, so ``tasks.max_runtime_seconds IS NULL`` is the only evidence that the run
+        # value came from the board default (same test the worker prompt applies).
         "SELECT t.id, t.worker_pid, t.worker_started_at, "
         "       COALESCE(r.started_at, t.started_at) AS active_started_at, "
         "       COALESCE(r.max_runtime_seconds, t.max_runtime_seconds) AS max_runtime_seconds, "
-        "       r.max_runtime_seconds AS run_max_runtime, t.claim_lock "
+        "       r.max_runtime_seconds AS run_max_runtime, "
+        "       t.max_runtime_seconds AS task_max_runtime, t.claim_lock "
         "FROM tasks t "
         "LEFT JOIN task_runs r ON r.id = t.current_run_id "
         "WHERE t.status = 'running' "
@@ -693,12 +697,16 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
             if _worker_alive(pid, started_at):
                 killed = _sigkill(kill, pid)
 
-        # Name the source when the attempt ran on the board default rather than the card's own
-        # field: the card still reads as "unset", so the run row is the only evidence.
-        from_run_row = _kb._row_get(row, "run_max_runtime") is not None
+        # Name the source of the bound. A run-row value alone does NOT mean the board default:
+        # ``kanban_db`` stamps the run row for card-supplied bounds too, so only a card that sets
+        # none of its own (``tasks.max_runtime_seconds IS NULL``) was bounded by the board default.
+        run_max_runtime = _kb._row_get(row, "run_max_runtime")
+        task_max_runtime = _kb._row_get(row, "task_max_runtime")
+        from_board_default = run_max_runtime is not None and task_max_runtime is None
         error = f"elapsed {int(elapsed)}s > limit {limit}s" + (
-            " (board default)" if from_run_row else ""
+            " (board default)" if from_board_default else ""
         )
+        limit_origin = "board_default" if from_board_default else "task"
         with _kb.write_txn(conn):
             # Again under the write lock, after the kill wait: an interpreter that bound
             # meanwhile is invisible to the pid/claim CAS below. Host-local by the filter above.
@@ -718,7 +726,7 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
                     "pid": pid,
                     "elapsed_seconds": int(elapsed),
                     "limit_seconds": limit,
-                    "limit_origin": "run" if from_run_row else "task",
+                    "limit_origin": limit_origin,
                     "sigkill": killed,
                     "retry_status": retry_status,
                 }
@@ -2401,6 +2409,23 @@ def _dispatch_once_locked(
         if _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs):
             spawned += 1
     return result
+
+
+def resolve_board_default_runtime(raw: Any) -> Optional[int]:
+    """Parse ``kanban.default_max_runtime_seconds`` for a manual dispatch (None = unbounded).
+
+    Absent/0/negative/invalid means "no default", the same shape the gateway reader
+    applies. A ``bool`` is rejected explicitly: it is an ``int`` subclass, so
+    ``default_max_runtime_seconds: yes`` would otherwise read as a one-second bound
+    (the gateway and CLI ``claim`` readers reject it too — keep the three in parity).
+    """
+    if isinstance(raw, bool) or raw in (None, ""):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
 
 
 def _positive_int(value: Any, default: int, *, minimum: int = 1) -> int:
