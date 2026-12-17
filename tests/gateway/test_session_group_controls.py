@@ -1,6 +1,9 @@
 """Canonical group management is profile-bound and never starts inference."""
 import asyncio
+import contextlib
 import json
+import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -190,6 +193,113 @@ def test_groups_list_pages_the_actor_visible_rooms(tmp_path):
                 break
             params = {'limit': 2, 'offset': page['next_offset']}
         assert pages == [['m1', 'm2'], ['m3']], pages
+
+
+@pytest.mark.parametrize('pause_at', ['scope', 'roster'])
+def test_profiles_list_retired_during_poll_refuses_closed_store(tmp_path, monkeypatch, pause_at):
+    """A queued scope check or active roster read must not crash the socket after unserve closes its handle."""
+    from gateway import session_group_controls as groups
+    import persistence_assembly
+
+    home = tmp_path / 'state'
+    home.mkdir()
+    (home / 'config.yaml').write_text('model:\n  default: fixture-model\n')
+    store = storage_handle(home)
+    # The linked worktree's .git lives under the installed home; importing gateway.run from the
+    # test would trip the production-home guard before the roster race is reached.
+    monkeypatch.setitem(sys.modules, 'gateway.run', SimpleNamespace(
+        _profile_runtime_scope=lambda *a, **k: contextlib.nullcontext()))
+    entered, release = threading.Event(), threading.Event()
+    if pause_at == 'scope':
+        original = persistence_assembly.profile_scope
+
+        def paused_scope(*args, **kwargs):
+            entered.set()
+            assert release.wait(5)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(persistence_assembly, 'profile_scope', paused_scope)
+    else:
+        original = groups._profiles
+
+        def paused_roster(*args, **kwargs):
+            entered.set()
+            assert release.wait(5)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(groups, '_profiles', paused_roster)
+
+    authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=store, events={},
+                                sessions={}, persistence=store, retiring=False, retired=False)
+
+    async def probe():
+        conn = AuthorityConnection(authority, object(), {'user_id': 'reader'})
+        task = asyncio.create_task(conn.dispatch({'id': 'r', 'method': 'profiles.list', 'params': {}}))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            authority.retiring = True
+            authority.retired = True
+            store.close()
+        finally:
+            release.set()
+        return await task
+
+    reply = asyncio.run(probe())
+    assert reply['error']['data']['reason'] == 'runtime_retired', reply
+    assert reply['error']['code'] == 4001, reply
+    assert 'persistence handle used after close' not in str(reply)
+
+
+def test_profiles_list_live_unrelated_runtime_error_is_not_retirement(tmp_path, monkeypatch):
+    from gateway import session_group_controls as groups
+    home = tmp_path / 'state'
+    home.mkdir()
+    store = storage_handle(home)
+    monkeypatch.setitem(sys.modules, 'gateway.run', SimpleNamespace(
+        _profile_runtime_scope=lambda *a, **k: contextlib.nullcontext()))
+    authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=store, events={},
+                                sessions={}, persistence=store, retiring=False, retired=False)
+    monkeypatch.setattr(groups, '_profiles', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('unrelated')))
+
+    async def probe():
+        conn = AuthorityConnection(authority, object(), {'user_id': 'reader'})
+        with pytest.raises(RuntimeError, match='unrelated'):
+            await conn.dispatch({'id': 'r', 'method': 'profiles.list', 'params': {}})
+    asyncio.run(probe())
+
+
+def test_profiles_list_closed_store_without_retirement_is_not_misreported(tmp_path, monkeypatch):
+    from gateway import session_group_controls as groups
+    home = tmp_path / 'state'
+    home.mkdir()
+    store = storage_handle(home)
+    monkeypatch.setitem(sys.modules, 'gateway.run', SimpleNamespace(
+        _profile_runtime_scope=lambda *a, **k: contextlib.nullcontext()))
+    authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=store, events={},
+                                sessions={}, persistence=store, retiring=False, retired=False)
+    store.close()
+    with pytest.raises(RuntimeError, match='persistence handle used after close'):
+        asyncio.run(groups.dispatch_group_control(SimpleNamespace(
+            authority=authority, actor=SimpleNamespace(profile_id=str(home), subject='reader',
+                                                       capabilities={'session:read'})),
+            'profiles.list', {}))
+
+
+def test_profiles_list_poll_still_succeeds_for_serving_authority(tmp_path, monkeypatch):
+    home = tmp_path / 'state'
+    home.mkdir()
+    (home / 'config.yaml').write_text('model:\n  default: fixture-model\n')
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    store = storage_handle(home)
+    monkeypatch.setitem(sys.modules, 'gateway.run', SimpleNamespace(
+        _profile_runtime_scope=lambda *a, **k: contextlib.nullcontext()))
+    authority = SimpleNamespace(profile_id=str(home), instance_id='owner', db=store, events={},
+                                sessions={}, persistence=store, retiring=False, retired=False)
+
+    async def probe():
+        conn = AuthorityConnection(authority, object(), {'user_id': 'reader'})
+        return await conn.dispatch({'id': 'r', 'method': 'profiles.list', 'params': {'include_sessions': False}})
+
+    reply = asyncio.run(probe())
+    assert reply['result']['profiles'][0]['name'] == 'default', reply
 
 
 def test_profiles_list_names_every_profile_on_disk_and_its_install(tmp_path, monkeypatch):

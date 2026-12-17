@@ -71,9 +71,13 @@ async def dispatch_group_control(connection, method, params):
         raise AuthorityRefusal('profile_mismatch')
     if method not in _FIELDS or not isinstance(params, dict) or set(params) - (_FIELDS[method] | {'profile'}):
         raise AuthorityRefusal('invalid_params')
+    from gateway.session_authorities import require_serving
     from persistence_assembly import profile_scope
     home = Path(authority.profile_id)
-    if _store(authority).scope != await asyncio.to_thread(profile_scope, home=home):
+    # Hot-unserve may close the handle while profile_scope runs off-loop.
+    scope = await asyncio.to_thread(profile_scope, home=home)
+    require_serving(authority)
+    if _store(authority).scope != scope:
         raise AuthorityRefusal('profile_mismatch')
     from hermes_cli.profiles import profile_matches_home
     profile = params.get('profile')
@@ -89,6 +93,7 @@ async def dispatch_group_control(connection, method, params):
         from persistence.gateway.hosted_rooms import HostedRoomError
         from gateway import session_group_peers as peers
         with _profile_runtime_scope(home):
+            require_serving(authority)
             if method == 'profiles.list':
                 return _profiles(authority, actor, home, supplied, siblings)
             try:
@@ -105,7 +110,14 @@ async def dispatch_group_control(connection, method, params):
                 raise refusal from exc
             except (ValueError, TypeError) as exc:
                 raise _refusal('invalid_params', admitted=getattr(exc, 'admitted', None)) from exc
-    return await asyncio.to_thread(invoke)
+    try:
+        return await asyncio.to_thread(invoke)
+    except RuntimeError as exc:
+        # A roster already in the worker can outlive its owner. Never reopen the retired
+        # writer or leak this handle's implementation exception as a websocket dispatch crash.
+        if getattr(authority, 'retired', False) and str(exc) == 'persistence handle used after close':
+            raise AuthorityRefusal('runtime_retired') from exc
+        raise
 
 
 def _refusal(reason, *, admitted=None):
