@@ -8,12 +8,14 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any
 from typing import Iterable
 from typing import Mapping
+from typing import NamedTuple
 from typing import Optional
 from typing import TYPE_CHECKING
 
@@ -27,12 +29,10 @@ _NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
 
 _SCALAR_TYPES = (str, int, float, bool)
 
-# Default TTL for a claim lease: after this, another claimant can reclaim
-# The task requires bounded TTL and describes slow sends.
-DEFAULT_CLAIM_TTL_SECONDS = 300  # 5 minutes
-
-# Import secrets for generating claim tokens
-import secrets as _secrets
+# A claim lease older than this is dead: the claimant crashed or lost its DB
+# handle, so the same event range must be reclaimable. Sends are bounded by the
+# adapter's own timeout, well under this.
+DEFAULT_CLAIM_TTL_SECONDS = 300
 
 # Subscription primary key predicate; every per-row statement below binds
 # ``(task_id, platform, chat_id, thread_id or "")`` against it.
@@ -360,7 +360,7 @@ def unseen_events_for_sub(
     kinds: Optional[Iterable[str]] = None,
 ) -> tuple[int, list[Event]]:
     """Return ``(new_cursor, events)`` with ``id > last_event_id``. The cursor
-    is NOT advanced here; call :func:`advance_notify_cursor` after delivery.
+    is NOT advanced here; call :func:`confirm_notify_claim` after delivery.
     """
     cursor = _notify_cursor(conn, task_id, platform, chat_id, thread_id)
     if cursor is None:
@@ -380,6 +380,20 @@ def unseen_events_for_sub(
     return max_id, out
 
 
+class NotifyClaim(NamedTuple):
+    """A fenced lease over one subscription's unseen event range.
+
+    ``token`` fences confirm/release to the claimant that took the lease;
+    ``pending_cursor`` is the range's end and only becomes ``last_event_id``
+    once :func:`confirm_notify_claim` runs after the send actually landed.
+    """
+
+    token: str
+    old_cursor: int
+    pending_cursor: int
+    events: list[Event]
+
+
 def claim_unseen_events_for_sub(
     conn: sqlite3.Connection,
     *,
@@ -389,76 +403,49 @@ def claim_unseen_events_for_sub(
     thread_id: Optional[str] = None,
     kinds: Optional[Iterable[str]] = None,
     ttl_seconds: int = DEFAULT_CLAIM_TTL_SECONDS,
-) -> tuple[Optional[str], int, list[Event]]:
-    """Atomically claim unseen events with a fenced lease for crash-safe delivery.
+) -> Optional[NotifyClaim]:
+    """Atomically claim unseen events under a fenced lease.
 
-    This implements a fenced lease: claims do NOT advance the cursor (last_event_id).
-    Instead, they create a timed claim lock. On successful delivery, call
-    :func:`confirm_notify_claim` to atomically advance the cursor. On failure,
-    call :func:`release_notify_claim` to release the lease for retry.
+    Claiming does NOT move ``last_event_id``: the row records ``claim_token``,
+    ``claim_expires`` and ``claim_pending_cursor`` instead, so a crash between
+    claim and send loses nothing — the lease expires and the SAME range is
+    reclaimed. After a successful send call :func:`confirm_notify_claim` (the
+    cursor advances to ``claim_pending_cursor``); on failure call
+    :func:`release_notify_claim` to hand the range back for an immediate retry.
 
-    Returns ``(claim_token, old_cursor, events)`` where claim_token is None
-    when there are no events to claim. The events table has been scanned to
-    identify the event range, but the cursor is NOT advanced until confirmation.
-
-    This prevents crash-loss: if a process crashes after claiming but before
-    sending, the next claimant can re-claim the same events after expiry.
+    Returns ``None`` when the subscription is gone, has no unseen event in
+    ``kinds``, or another live claimant holds the lease.
     """
     now = int(time.time())
     expires = now + ttl_seconds
-    claim_token = _generate_token()
+    claim_token = secrets.token_hex(16)
 
     with _kb.write_txn(conn):
-        # First, check for and reclaim any expired claim
-        _reclaim_expired_claim(conn, task_id, platform, chat_id, thread_id, now, expires)
+        # A lease from a crashed/lost claimant is dead: clear it so the range
+        # below is claimable again. Clearing never touches last_event_id.
+        _reclaim_expired_claim(conn, _sub_key(task_id, platform, chat_id, thread_id), now)
 
         old_cursor = _notify_cursor(conn, task_id, platform, chat_id, thread_id)
         if old_cursor is None:
-            return None, 0, []
+            return None
 
         new_cursor, events = unseen_events_for_sub(
             conn, task_id=task_id, platform=platform, chat_id=chat_id,
             thread_id=thread_id, kinds=kinds,
         )
         if not events:
-            return None, old_cursor, []
+            return None
 
-        # Set up the fenced lease: claim_token, expires, and pending_cursor
-        # NOTE: last_event_id is NOT advanced here - that happens on confirm
+        # Fenced lease; last_event_id stays put until confirm_notify_claim.
         cur = conn.execute(
             "UPDATE kanban_notify_subs SET claim_token = ?, claim_expires = ?, claim_pending_cursor = ? "
             + _SUB_KEY_WHERE + " AND (claim_token IS NULL OR claim_expires < ?)",
-            (claim_token, expires, new_cursor, now),
+            (claim_token, expires, new_cursor, *_sub_key(task_id, platform, chat_id, thread_id), now),
         )
-
-        # If no rows updated, another claimant won the race - return None to indicate no claim
+        # No row updated: another live claimant holds the lease; deliver nothing.
         if cur.rowcount == 0:
-            return None, old_cursor, []
-        return claim_token, old_cursor, events
-
-
-def _cas_cursor(conn: sqlite3.Connection, key: tuple, new_cursor: int, expected: int) -> sqlite3.Cursor:
-    """Move ``last_event_id`` only if it still equals ``expected``."""
-    return conn.execute(
-        "UPDATE kanban_notify_subs SET last_event_id = ? " + _SUB_KEY_WHERE + " AND last_event_id = ?",
-        (int(new_cursor), *key, int(expected)),
-    )
-
-
-def advance_notify_cursor(
-    conn: sqlite3.Connection,
-    *,
-    task_id: str,
-    platform: str,
-    chat_id: str,
-    thread_id: Optional[str] = None,
-    new_cursor: int,
-) -> None:
-    with _kb.write_txn(conn):
-        conn.execute(
-            "UPDATE kanban_notify_subs SET last_event_id = ? " + _SUB_KEY_WHERE,
-            (int(new_cursor), *_sub_key(task_id, platform, chat_id, thread_id)),
-        )
+            return None
+        return NotifyClaim(claim_token, old_cursor, new_cursor, events)
 
 
 def record_notify_ping(
@@ -474,29 +461,6 @@ def record_notify_ping(
         )
 
 
-def rewind_notify_cursor(
-    conn: sqlite3.Connection,
-    *,
-    task_id: str,
-    platform: str,
-    chat_id: str,
-    thread_id: Optional[str] = None,
-    claimed_cursor: int,
-    old_cursor: int,
-) -> bool:
-    """Undo a claim when delivery fails. The CAS guard only rewinds if no later
-    notifier advanced the row, so retries never clobber newer progress.
-    """
-    with _kb.write_txn(conn):
-        cur = _cas_cursor(conn, _sub_key(task_id, platform, chat_id, thread_id), old_cursor, claimed_cursor)
-    return cur.rowcount > 0
-
-
-def _generate_token() -> str:
-    """Generate a unique claim token for the fenced lease."""
-    return _secrets.token_hex(16)
-
-
 def confirm_notify_claim(
     conn: sqlite3.Connection,
     *,
@@ -505,23 +469,24 @@ def confirm_notify_claim(
     chat_id: str,
     thread_id: Optional[str] = None,
     claim_token: str,
-    new_cursor: int,
 ) -> bool:
-    """Atomically confirm a claim and advance the cursor.
+    """Advance the cursor to the claimed range and clear the lease, after a successful send.
 
-    This is called AFTER successful external send. It validates the claim token
-    and atomically advances last_event_id while clearing claim fields.
-
-    Returns True if confirmed, False if token mismatch or expired.
+    The cursor comes from the row's ``claim_pending_cursor`` — never from the
+    caller — so a slow sender can only ever record what it actually claimed,
+    and ``MAX`` keeps a stale confirm from rewinding a later claimant's
+    progress. Returns False (a no-op) when the token no longer matches or the
+    lease has expired, which is how a sender that lost its lease stays fenced
+    out of the row.
     """
     now = int(time.time())
-    key = _sub_key(task_id, platform, chat_id, thread_id)
     with _kb.write_txn(conn):
         cur = conn.execute(
-            "UPDATE kanban_notify_subs SET last_event_id = ?, claim_token = NULL, "
-            "claim_expires = NULL, claim_pending_cursor = NULL "
+            "UPDATE kanban_notify_subs SET "
+            "last_event_id = MAX(last_event_id, COALESCE(claim_pending_cursor, last_event_id)), "
+            "claim_token = NULL, claim_expires = NULL, claim_pending_cursor = NULL "
             + _SUB_KEY_WHERE + " AND claim_token = ? AND claim_expires >= ?",
-            (*key, claim_token, now),
+            (*_sub_key(task_id, platform, chat_id, thread_id), claim_token, now),
         )
     return cur.rowcount > 0
 
@@ -552,45 +517,20 @@ def release_notify_claim(
     return cur.rowcount > 0
 
 
-def _reclaim_expired_claim(
-    conn: sqlite3.Connection,
-    task_id: str,
-    platform: str,
-    chat_id: str,
-    thread_id: Optional[str] = None,
-    now: Optional[int] = None,
-    expires_after: Optional[int] = None,
-) -> bool:
-    """Reclaim an expired claim if present.
+def _reclaim_expired_claim(conn: sqlite3.Connection, key: tuple, now: int) -> bool:
+    """Clear a dead lease so the same event range can be claimed again.
 
-    This is called at the start of claim_unseen_events_for_sub to handle
-    stale claims from crashed processes. It clears the claim if expired.
-
-    Must be called from within a write transaction (claim_unseen_events_for_sub
-    handles this via write_txn). Do NOT use allow_nested=True here.
-
-    Returns True if a claim was reclaimed (expired), False otherwise.
+    ``last_event_id`` is left exactly as it was: an expired lease means the
+    send never confirmed, so its events must be redelivered, never marked seen.
+    Runs inside :func:`claim_unseen_events_for_sub`'s write transaction.
     """
-    if now is None:
-        now = int(time.time())
-
-    key = _sub_key(task_id, platform, chat_id, thread_id)
-
-    # Check if there's an expired claim and reclaim it
-    row = conn.execute(
-        "SELECT claim_expires, claim_pending_cursor FROM kanban_notify_subs " + _SUB_KEY_WHERE,
-        key,
-    ).fetchone()
-    if row and row["claim_expires"] is not None and row["claim_expires"] < now:
-        # Claim is expired - reclaim it by resetting cursor to pending
-        conn.execute(
-            "UPDATE kanban_notify_subs SET claim_token = NULL, claim_expires = NULL, "
-            "claim_pending_cursor = NULL, last_event_id = claim_pending_cursor "
-            "WHERE " + _SUB_KEY_WHERE,
-            key,
-        )
-        return True
-    return False
+    cur = conn.execute(
+        "UPDATE kanban_notify_subs SET claim_token = NULL, claim_expires = NULL, "
+        "claim_pending_cursor = NULL " + _SUB_KEY_WHERE
+        + " AND claim_expires IS NOT NULL AND claim_expires < ?",
+        (*key, now),
+    )
+    return cur.rowcount > 0
 
 
 # Late-bound origin namespace (see module docstring); imported LAST so this

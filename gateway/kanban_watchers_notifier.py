@@ -330,16 +330,17 @@ class _Collector:
         if _adapter_for_subscription(self.runner, Platform(platform), sub, owner_profile or self.notifier_profile) is None:
             _warn_anchorless_thread_sub_once(sub, platform)
             return None
-        claim_token, old_cursor, events = _kbn().claim_unseen_events_for_sub(
+        claim = _kbn().claim_unseen_events_for_sub(
             conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
             thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
         )
-        if not events:
+        if claim is None:
             return None
         task = self.kb.get_task(conn, sub["task_id"])
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s",
-                     len(events), sub["task_id"], slug, old_cursor)
-        return {"sub": sub, "claim_token": claim_token, "old_cursor": old_cursor, "events": events, "task": task, "board": slug}
+                     len(claim.events), sub["task_id"], slug, claim.old_cursor)
+        return {"sub": sub, "claim_token": claim.token, "old_cursor": claim.old_cursor,
+                "events": claim.events, "task": task, "board": slug}
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
@@ -544,15 +545,25 @@ class _KanbanNotification:
         self.is_push_adapter = True
         self.wake_kinds: set = set()
 
-    # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
+    # -- claim lease ops (blocking, run in a fresh-context thread) --
 
     async def rewind(self) -> None:
-        await _to_thread_process_service(
-            self.runner._kanban_rewind, self.sub, self.d["cursor"], self.d.get("old_cursor", 0), self.board_slug,
-        )
+        """Hand the claimed event range back so the next tick redelivers it."""
+        token = self.d.get("claim_token")
+        if token:
+            await _to_thread_process_service(self.runner._kanban_release_claim, self.sub, token, self.board_slug)
 
-    async def advance(self) -> None:
-        await _to_thread_process_service(self.runner._kanban_advance, self.sub, self.d["cursor"], self.board_slug)
+    async def confirm(self) -> None:
+        """Settle the lease: advance the cursor to the range that actually landed."""
+        token = self.d.get("claim_token")
+        if not token:
+            return
+        if not await _to_thread_process_service(self.runner._kanban_confirm_claim, self.sub, token, self.board_slug):
+            # The lease expired under a slow send: the events are already
+            # redeliverable, so all that is left is to drop the dead lease.
+            logger.warning("kanban notifier: lease expired before confirm for %s on %s",
+                           self.task_id, self.platform_str)
+            await self.rewind()
 
     async def unsub(self) -> None:
         await _to_thread_process_service(self.runner._kanban_unsub, self.sub, self.board_slug)
@@ -769,7 +780,9 @@ class _KanbanNotification:
         try:
             self.plat = self.platform_cls(self.platform_str)
         except ValueError:
-            await self.advance()
+            # Unroutable platform string: hand the range back rather than
+            # marking it delivered, so a fixed config can still deliver it.
+            await self.rewind()
             return
         # Recheck the exact route after claiming: config/adapters can change between ticks. The
         # recheck reads the served profile's session store for a stateless destination, so it runs
@@ -847,60 +860,9 @@ class _KanbanNotification:
                 )
                 return
 
-        # Delivery complete: confirm or release the fenced lease.
-        # claim_token was stored in self.d["claim_token"] from collect_board().
-        claim_token = self.d.get("claim_token")
-        if claim_token:
-            from hermes_cli.kanban_db_notify import confirm_notify_claim, release_notify_claim
-            from hermes_cli.kanban_db_connect import _sub_key, _SUB_KEY_WHERE
-            try:
-                conn = _kbc().connect(board=self.board_slug)
-                # Check if the claim is still valid (not expired)
-                key = _sub_key(self.sub["task_id"], self.platform_str, self.sub["chat_id"], self.sub.get("thread_id") or "")
-                row = conn.execute(
-                    "SELECT claim_expires FROM kanban_notify_subs " + _SUB_KEY_WHERE + " AND claim_token = ?",
-                    (*key, claim_token),
-                ).fetchone()
-                if row and row["claim_expires"] and row["claim_expires"] >= int(time.time()):
-                    # Claim is still valid - confirm it atomically advances cursor
-                    confirm_notify_claim(
-                        conn,
-                        task_id=self.sub["task_id"],
-                        platform=self.platform_str,
-                        chat_id=self.sub["chat_id"],
-                        thread_id=self.sub.get("thread_id") or "",
-                        claim_token=claim_token,
-                        new_cursor=self.d.get("cursor", 0),
-                    )
-                else:
-                    # Claim expired or invalid - release it
-                    release_notify_claim(
-                        conn,
-                        task_id=self.sub["task_id"],
-                        platform=self.platform_str,
-                        chat_id=self.sub["chat_id"],
-                        thread_id=self.sub.get("thread_id") or "",
-                        claim_token=claim_token,
-                    )
-            except Exception as e:
-                logger.warning("kanban notifier: claim confirmation failed: %s", e)
-                try:
-                    conn = _kbc().connect(board=self.board_slug)
-                    release_notify_claim(
-                        conn,
-                        task_id=self.sub["task_id"],
-                        platform=self.platform_str,
-                        chat_id=self.sub["chat_id"],
-                        thread_id=self.sub.get("thread_id") or "",
-                        claim_token=claim_token,
-                    )
-                except Exception:
-                    pass
-            finally:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+        # Delivery complete: settle the fenced lease (advance the cursor to the
+        # claimed range). A crash before this point redelivers the same events.
+        await self.confirm()
         # Unsubscribe only on archive; ``done`` is reversible.
         if self.task and self.task.status == "archived":
             await self.unsub()

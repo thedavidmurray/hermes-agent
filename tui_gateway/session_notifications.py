@@ -545,21 +545,31 @@ def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclai
                 continue
             sub_ident = dict(task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
                              thread_id=sub.get("thread_id") or "")
-            _old, _new, events = _kbn.claim_unseen_events_for_sub(conn, kinds=_KANBAN_NOTIFY_KINDS, **sub_ident)
-            if not events:
+            claim = _kbn.claim_unseen_events_for_sub(conn, kinds=_KANBAN_NOTIFY_KINDS, **sub_ident)
+            if claim is None:
                 continue
-            task = _kb.get_task(conn, sub["task_id"])
-            from gateway.kanban_watchers_notifier import diagnostic_event
-            from gateway.warning_notifications import DiagnosticText
-            for ev in events:
-                text = _format_kanban_event_text(sub, task, ev, slug)
-                if text:
-                    texts.append(DiagnosticText(text) if diagnostic_event(ev) else text)
-            # Unsubscribe only on archive: ``done`` is reversible in review/controller flows, so keeping the sub lets a
-            # later reopen notify the same session. The claimed cursor prevents replay.
-            if task and getattr(task, "status", "") == "archived":
+            try:
+                task = _kb.get_task(conn, sub["task_id"])
+                from gateway.kanban_watchers_notifier import diagnostic_event
+                from gateway.warning_notifications import DiagnosticText
+                for ev in claim.events:
+                    text = _format_kanban_event_text(sub, task, ev, slug)
+                    if text:
+                        texts.append(DiagnosticText(text) if diagnostic_event(ev) else text)
+                # Unsubscribe only on archive: ``done`` is reversible in review/controller flows, so keeping the sub lets a
+                # later reopen notify the same session. Confirming the claim prevents replay.
+                if task and getattr(task, "status", "") == "archived":
+                    with contextlib.suppress(Exception):
+                        _kbn.remove_notify_sub(conn, **sub_ident)
+            except Exception:
+                # Nothing was delivered: hand the range back for the next poll.
                 with contextlib.suppress(Exception):
-                    _kbn.remove_notify_sub(conn, **sub_ident)
+                    _kbn.release_notify_claim(conn, claim_token=claim.token, **sub_ident)
+                continue
+            # The lease settles only after the texts exist: a crash before this
+            # point redelivers the same events (at-least-once).
+            with contextlib.suppress(Exception):
+                _kbn.confirm_notify_claim(conn, claim_token=claim.token, **sub_ident)
     return texts
 
 
