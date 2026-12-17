@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import threading
 import time
+from typing import Optional, Tuple
 
 logger = logging.getLogger("hermes_state")
 
