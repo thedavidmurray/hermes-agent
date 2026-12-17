@@ -104,6 +104,8 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # RPCs still retain arrival order, and no more than two expensive reads consume a connection.
 # ``session.account_usage`` waits on a provider's usage API (a plugin hook up to its deadline).
 _WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
+# prompt.receipt is a serial, read-only SQLite poll. Never start it after the peer leaves.
+_WS_DISCONNECT_SKIP_READS = _WS_CONCURRENT_READ_METHODS | {"prompt.receipt"}
 _WS_CONCURRENT_READ_LIMIT = 2
 # Reads admitted beyond the running ones; one more parks the reader (as the serial lane did).
 _WS_WAITING_READ_LIMIT = 8
@@ -194,6 +196,9 @@ class WSTransport:
         #: The served profile home whose skin this peer follows (None = the launch home); see change_watcher.
         self.skin_home: str | None = None
         self._closed = False
+        # handle_ws installs this on the owning loop; background token sends can fail without
+        # a request lane to raise _SendFailed and otherwise leave receive_text parked forever.
+        self.on_send_failure: Callable[[], None] | None = None
         # Token-coalescing buffer. The lock guards the buffer + "armed" flag against worker threads
         # calling write(); the timer handle is only ever touched on the loop thread.
         self._token_lock = threading.Lock()
@@ -329,6 +334,8 @@ class WSTransport:
                     # batches bail, and close the socket so handle_ws's read loop ends and its teardown
                     # (session detach/reap, client reconnect) runs. See #106369.
                     self._closed = True
+                    if self.on_send_failure is not None:
+                        self.on_send_failure()
                     _log.warning("ws send deadline exceeded (socket stalled, loop responsive) peer=%s deadline=%ss — closing",
                                  self._peer, _WS_SEND_DEADLINE_S)
                     self._loop.create_task(self._close_socket(1011, "send deadline"))
@@ -340,6 +347,8 @@ class WSTransport:
                 except Exception as exc:
                     # Latch while holding the writer lock so queued batches observe the failure first.
                     self._closed = True
+                    if self.on_send_failure is not None:
+                        self.on_send_failure()
                     # Only the reply at the end of the batch is quiet, not buffered events,
                     # ready frames or durable-write acknowledgements.
                     if (index == len(lines) - 1 and isinstance(reply_method, str)
@@ -567,6 +576,12 @@ class _WSDispatchLanes:
         if not self.send_failed.done():
             self.send_failed.set_result(None)
 
+    def _skip_queued(self, method: Any) -> bool:
+        """Do not start unneeded polls after disconnect, or any new work on a closed socket."""
+        return bool((self.transport is not None and self.transport.closed)
+                    or (self.client_gone.is_set() and isinstance(method, str)
+                        and method in _WS_DISCONNECT_SKIP_READS))
+
     async def reply(self, frame: dict, reason: str, msg: str, *args: Any, method: str | None = None) -> None:
         """write_async; on failure record *reason* (never over a stall), log *msg* and raise _SendFailed."""
         assert self.transport is not None
@@ -614,6 +629,8 @@ class _WSDispatchLanes:
 
     async def _dispatch_concurrent_read(self, req: Any) -> None:
         async with self.concurrent_read_slots:
+            if self._skip_queued(req.get("method") if isinstance(req, dict) else None):
+                return
             self.started_reads.add(asyncio.current_task())
             try:
                 await self.dispatch_one(req)
@@ -650,7 +667,9 @@ class _WSDispatchLanes:
                     self.held_room.release()
                 frames.clear()
             while frames:
-                await self.dispatch_one(frames[0])
+                req = frames[0]
+                if not self._skip_queued(req.get("method") if isinstance(req, dict) else None):
+                    await self.dispatch_one(req)
                 frames.popleft()
                 self.held_room.release()
         except _SendFailed:
@@ -699,6 +718,10 @@ class _WSDispatchLanes:
         while (req := await self._next_request()) is not self.stop:
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
+            if self._skip_queued(req_method):
+                if isinstance(req_method, str) and req_method in _WS_CONCURRENT_READ_METHODS:
+                    self.read_admission.release()
+                continue
             if isinstance(req_method, str) and req_method in _WS_CONCURRENT_READ_METHODS:
                 task = asyncio.create_task(self._dispatch_concurrent_read(req))
                 self.concurrent_reads.add(task)
@@ -720,6 +743,8 @@ class _WSDispatchLanes:
         while (req := await self.control_pending.get()) is not self.stop:
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
+            if self._skip_queued(req_method):
+                continue
             self.active_control_req = (req_id, req_method)
             try:
                 await self.dispatch_one(req)
@@ -890,6 +915,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         transport = WSTransport(ws, asyncio.get_running_loop(), peer=peer, auth_identity=auth_identity)
         authority_connection = _authority_connection(ws, transport, auth_identity, operator)
         lanes.transport, lanes.authority_connection = transport, authority_connection
+        transport.on_send_failure = lanes._fail
         transport.has_session_authority = authority_connection is not None
         transport.host_scoped = bool(getattr(authority_connection, "host_scoped", False))
         # resolve_skin() is sync I/O + CPU; pooled so the read loop can drain the frontend's initial RPC burst.
@@ -942,6 +968,9 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         while True:
             try:
                 raw = await lanes.unless_failed(ws.receive_text())
+                if transport.closed:
+                    lanes.disconnect_reason = "send_failed"
+                    break  # a simultaneous receive must not dispatch on a failed send
                 _note_dashboard_client_activity()
             except _SendFailed:
                 raise
