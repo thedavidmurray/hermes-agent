@@ -512,6 +512,37 @@ def _probe_for_corruption(resolved: Path) -> tuple[Optional[list[str]], Optional
     return messages, f"integrity_check returned {messages[0] if messages else '<no row>'!r}"
 
 
+def _header_says_wal(path: Path) -> bool:
+    """SQLite header bytes 18/19 (read/write format version) are 2 in WAL mode."""
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(20)
+    except OSError:
+        return False
+    return len(header) == 20 and header[:16] == b"SQLite format 3\x00" and header[18] == 2 and header[19] == 2
+
+
+def _precheck_healthy_unlocked(path: Path) -> bool:
+    """Lock-free integrity probe for an existing WAL-mode DB. ``True`` only
+    when ``integrity_check`` returned exactly ``ok``; any other outcome
+    (missing/empty file, not WAL mode, already initialized in this
+    process, lock/busy, refusal, corruption) returns ``False`` so the caller
+    runs the normal guard under the cross-process flock."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    if _missing_or_empty(resolved) or str(resolved) in _INITIALIZED_PATHS:
+        return False
+    if not _header_says_wal(resolved):
+        return False  # fresh / legacy journal mode: keep the serialized path
+    try:
+        messages, reason = _probe_for_corruption(resolved)
+    except Exception:
+        return False
+    return messages is not None and reason is None
+
+
 def _guard_existing_db_is_healthy(path: Path) -> None:
     """Run ``PRAGMA integrity_check`` on an existing non-empty DB file.
 
@@ -786,6 +817,15 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
             path,
         )
 
+    # Healthy-path integrity probe OUTSIDE the cross-process flock. On a large
+    # board (~250 MB) integrity_check takes 1.5s+, and holding the flock for it
+    # serialized every fresh process: a dispatcher spawn burst plus worker CLI
+    # calls queued past the 10s deadline and logged "init lock not acquired"
+    # dozens of times an hour (edgeless t_cae95adc). The probe is read-only
+    # under WAL, so concurrent probes are safe; only an UNHEALTHY or unknown
+    # result falls back to the locked guard (quarantine/REINDEX stay serialized).
+    prechecked_healthy = _precheck_healthy_unlocked(path)
+
     with _cross_process_init_lock(path):
         # Read-only file/sidecar preflight first, so a stray read-only kanban.db
         # fails actionably instead of "attempt to write a readonly database".
@@ -795,7 +835,8 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
         # Cheap byte-level header check before any sqlite connection, then the
         # full integrity probe (cached per path via _INITIALIZED_PATHS).
         _validate_sqlite_header(path)
-        _guard_existing_db_is_healthy(path)
+        if not prechecked_healthy:
+            _guard_existing_db_is_healthy(path)
         resolved = str(path.resolve())
 
         def _init_if_needed(conn: sqlite3.Connection) -> None:
