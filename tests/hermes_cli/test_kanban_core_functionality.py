@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -193,6 +195,49 @@ def test_notify_claim_is_single_owner_and_rewindable(kanban_home):
     finally:
         conn1.close()
         conn2.close()
+
+
+def test_notify_claim_race_has_exactly_one_owner(kanban_home):
+    """Two independent connections race for an unseen range, not an empty one."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="notify claim race", assignee="w")
+        ident = dict(task_id=tid, platform="telegram", chat_id="123")
+        kbn.add_notify_sub(conn, **ident)
+        initial_cursor = int(kbn.list_notify_subs(conn, tid)[0]["last_event_id"])
+        kb.complete_task(conn, tid, result="ok")
+        pending_cursor, events = kbn.unseen_events_for_sub(conn, **ident)
+        assert [event.kind for event in events] == ["completed"]
+        db_path = kb.kanban_db_path()
+        start = Barrier(2, timeout=10)
+
+        def claim_from_own_connection():
+            worker_conn = kbc.connect(db_path=db_path)
+            try:
+                start.wait()
+                return kbn.claim_unseen_events_for_sub(worker_conn, **ident)
+            finally:
+                worker_conn.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(claim_from_own_connection) for _ in range(2)]
+            claims = [attempt.result(timeout=20) for attempt in attempts]
+
+        winners = [claim for claim in claims if claim is not None]
+        assert len(winners) == 1, claims
+        winner = winners[0]
+        sub = kbn.list_notify_subs(conn, tid)[0]
+        assert sub["claim_token"] == winner.token
+        assert int(sub["last_event_id"]) == initial_cursor == winner.old_cursor
+        assert winner.pending_cursor == pending_cursor
+        assert [event.id for event in winner.events] == [event.id for event in events]
+        # The loser saw a live lease, not an already-consumed range.
+        assert kbn.unseen_events_for_sub(conn, **ident) == (pending_cursor, events)
+        assert kbn.confirm_notify_claim(conn, claim_token=winner.token, **ident) is True
+        assert int(kbn.list_notify_subs(conn, tid)[0]["last_event_id"]) == pending_cursor
+        assert kbn.claim_unseen_events_for_sub(conn, **ident) is None
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
