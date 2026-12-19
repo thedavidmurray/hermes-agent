@@ -269,8 +269,12 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     One class is not sticky: a refusal raised before the request left the process
     (``WorkerRPCRefused``) never reached the owner, so the next call from a thread that can
-    run the RPC re-probes the pending entry instead of the refusal killing the worker for the
-    rest of the turn (#139029).
+    run the RPC re-probes the pending entry instead of the refusal killing the worker for
+    the rest of the turn (#139029). A receipt timeout that outlasted the resend window is
+    re-probed on the next write too: the owner's exact-retry receipt resolves it and the
+    journal is ordered, so the oldest pending entry is replayed before anything new; a still-silent
+    owner is probed again on the following write, and other failures stay sticky until an
+    explicit retry or adoption.
     """
     # The process's async-delegation ledger belongs to the adopted execution, never a reserved child.
     binds_delegation_ledger = True
@@ -282,6 +286,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.lock = threading.RLock()
         self.failure = None
         self._failure_retryable = False
+        self._failure_is_receipt_timeout = False
         self.path = Path(outbox_dir) / 'pending.json'
         make_user_dir(self.path.parent, mode=0o700, parents=True, exist_ok=True)
         if self.path.parent.is_symlink() or self.path.is_symlink():
@@ -369,19 +374,63 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         """Remember why writes stopped and whether a later call may re-probe (exc or its message)."""
         self.failure = str(exc)
         self._failure_retryable = isinstance(exc, WorkerRPCRefused)
+        # A receipt timeout is kept apart on purpose: the owner's exact-retry receipt resolves
+        # it, so the next write may re-probe the journal instead of staying sticky until restart.
+        self._failure_is_receipt_timeout = isinstance(exc, WorkerReceiptTimeout)
+
+    def _probe_pending(self):
+        """Send the oldest pending entry once, to re-probe a receipt timeout on the next write.
+
+        The full resend loop belongs to a write that owns the turn; a probe must not hold the
+        store lock for the whole recovery window when the owner is still down. One attempt is
+        enough to learn whether the owner recovered: the exact-retry receipt commits the entry
+        if it did, and the caller raises the original failure if it did not. The next write
+        probes again, so recovery does not depend on a restart.
+        """
+        with self.lock:
+            entry = self.journal['pending'][0]
+            result = self.rpc('worker.persist', **self.scope, **entry)
+            candidate = dict(self.journal, pending=self.journal['pending'][1:])
+            candidate = self._compression_receipt_journal(candidate, result)
+            self._save(candidate)
+            self.scope = candidate['scope']
+            self.journal = candidate
+            return [result]
 
     def _raise_if_failed(self):
         """Stop every later write on a failure, except one the store can re-derive (see class doc).
 
         A receipt timeout that outlasted ``_send_entry``'s resends, or a failed journal write, has
-        an unknown outcome, so the pending entry must not
-        be overtaken: that failure stays sticky until ``retry_pending``, ``adopt`` or a successor
-        replays the journal. A guard refusal is the calling thread's loop rather than the store's
-        fault, and the pending entry is still exactly the next thing that must land, so a later
-        call re-probes it here instead of poisoning the worker (#139029).
+        an unknown outcome, so the pending entry must not be overtaken: that failure stays sticky
+        until ``retry_pending``, ``adopt`` or a successor replays the journal. A guard refusal is
+        the calling thread's loop rather than the store's fault, and the pending entry is still
+        exactly the next thing that must land, so a later call re-probes it here instead of
+        poisoning the worker (#139029). A receipt timeout is re-probed the same way on the next
+        write, but with a single attempt: the owner's exact-retry receipt resolves it and the
+        journal is ordered, so replaying the oldest pending entry first cannot overtake anything.
+        If the owner is still silent the write fails on that one attempt and the next write probes
+        again; the full resend window is not spent on a probe, so an ongoing outage cannot stall
+        every write for ``RECEIPT_RECOVERY_S``.
         """
         if not self.failure:
             return
+        if self._failure_is_receipt_timeout and self.journal['pending']:
+            seq = self.journal['pending'][0]['sequence']
+            try:
+                replayed = self._probe_pending()
+            except Exception as exc:
+                logger.warning(
+                    "worker.persist: re-probe of seq %s failed; the receipt timeout stands: %s",
+                    seq, exc, exc_info=True,
+                )
+            else:
+                drained = self.retry_pending()
+                logger.warning(
+                    "worker.persist: re-probe of seq %s succeeded; replayed %d pending entr"
+                    "ies",
+                    seq, len(replayed) + len(drained),
+                )
+                return
         if not self._failure_retryable:
             raise WorkerPersistenceError(self.failure)
         self.retry_pending()
@@ -421,6 +470,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                 raise
             self.failure = None
             self._failure_retryable = False
+            self._failure_is_receipt_timeout = False
             return results
 
     def _send_entry(self, entry):

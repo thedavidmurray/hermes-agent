@@ -3,10 +3,10 @@
 A stalled gateway event loop can leave one ``worker.persist`` unanswered for longer than the worker's
 receipt wait. The owner's receipts are exact-retry per (execution, sequence, digest), so the store
 redials and resends that entry while ``RECEIPT_RECOVERY_S`` has room for another attempt as slow as the
-slowest so far; before,
-the first timeout stuck as the store's failure and every later save, lease refresh and close failed
-with it (#147839).
-"""
+slowest so far. When the window runs out the entry is still pending and the next write re-probes it
+rather than staying sticky: the same exact-retry receipt resolves it once the owner recovers, and the
+journal is ordered so nothing is overtaken (#147839). A guard refusal is re-probed the same way (#139029)."""
+
 import json
 import ssl
 import threading
@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import agent.runtime_session_store as session_store
-from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError, WorkerRPC
+from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError, WorkerRPC, WorkerReceiptTimeout
 
 SCOPE = {'session_id': 's', 'execution_id': 'w', 'epoch': 1}
 
@@ -123,7 +123,61 @@ def test_resends_stop_at_the_window_or_the_owners_answer(tmp_path, monkeypatch, 
         assert (calls, clock.now - 1000.0) == ([1] * sends, elapsed)
         assert store.failure == str(after_timeout())
         assert len(store.journal['pending']) == 1  # kept for the next explicit retry or adoption
-        with pytest.raises(WorkerPersistenceError):
-            store.append_messages_batch('s', [{'role': 'user', 'content': 'later'}])  # still sticky
+        if isinstance(after_timeout(), WorkerReceiptTimeout):
+            # A receipt timeout is re-probed on the next write, and while the owner is still
+            # silent that re-probe is one attempt; the entry stays pending.
+            before = len(calls)
+            with pytest.raises(WorkerPersistenceError):
+                store.append_messages_batch('s', [{'role': 'user', 'content': 'later'}])
+            # One probe attempt, not a second recovery window: the write fails fast while
+            # the owner is still silent and the next write probes again.
+            assert len(calls) == before + 1
+            assert len(store.journal['pending']) == 1
+        else:
+            with pytest.raises(WorkerPersistenceError):
+                store.append_messages_batch('s', [{'role': 'user', 'content': 'later'}])  # still sticky
+            assert len(calls) == sends
+    finally:
+        store._outbox_owner.close()
+
+
+def test_a_receipt_timeout_is_reprobed_on_the_next_write_and_replays_the_journal(tmp_path, monkeypatch):
+    """After the resend window expires, the next write replays the oldest pending entry before
+    appending the new one; the owner's exact-retry receipt makes the replay safe."""
+    clock = SimpleNamespace(now=1000.0)
+
+    def sleep(seconds):
+        clock.now += seconds
+    monkeypatch.setattr(session_store, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+
+    calls = []
+
+    def rpc(method, **params):
+        calls.append(params['sequence'])
+        if len(calls) <= 9:  # the 180 s window, one 20 s attempt each
+            clock.now += 20.0
+            raise _receipt_timeout()
+        # The owner recovered: the replay gets the receipt for the entry it already committed.
+        return {'count': 1, 'annotations': [{}], 'value': True}
+
+    store = RuntimeSessionStore(rpc, SCOPE, tmp_path / 'private')
+    try:
+        # A receipt timeout after the window is the raw WorkerReceiptTimeout (a TimeoutError),
+        # not wrapped in WorkerPersistenceError; the journal still holds the entry.
+        with pytest.raises(WorkerReceiptTimeout):
+            store.append_messages_batch('s', [{'role': 'user', 'content': 'first'}])
+        assert store.failure == 'worker_receipt_timeout'
+        assert [entry['sequence'] for entry in store.journal['pending']] == [1]
+
+        assert store.append_messages_batch('s', [{'role': 'user', 'content': 'second'}]) == 1
+
+        # seq 1 is replayed before seq 2; the old entry is not written twice.
+        assert calls == [1] * 9 + [1, 2]
+        # The probe is one attempt, so it did not spend a second recovery window (180 s) on
+        # an owner that was still down when the write started.
+        assert clock.now == 1180.0
+        assert store.failure is None
+        assert store.journal['pending'] == []
+        assert store.journal['next_sequence'] == 3
     finally:
         store._outbox_owner.close()
