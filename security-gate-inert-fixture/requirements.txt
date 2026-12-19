@@ -1,0 +1,2 @@
+# TEST ONLY. Never install. Throwaway PR, must not merge.
+Django==2.2.0
