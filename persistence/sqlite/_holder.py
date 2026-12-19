@@ -50,7 +50,11 @@ from persistence.sqlite._state.readpool import (
 )
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
-from persistence.sqlite._state.lockowners import format_holder_summary, log_write_lock_holders
+from persistence.sqlite._state.lockowners import (
+    format_holder_summary,
+    log_write_lock_holders,
+    state_db_write_lock_holders,
+)
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
@@ -1026,9 +1030,12 @@ class StoreHolder:
                         # Say what actually happened, not disk/permission damage. The holder goes to
                         # the log, not the message: classify_persistence_error() buckets by phrase and
                         # a holder's argv (a worktree named fix-corrupt-db) would flip the bucket.
-                        log_write_lock_holders(self.db_path, patience_s)
+                        # One holder scan for both (macOS: an lsof subprocess each, ~1s on a loaded host);
+                        # it delays the error past the patience, which deadline-bound callers budget for.
+                        holders = state_db_write_lock_holders(self.db_path)
+                        log_write_lock_holders(self.db_path, patience_s, holders)
                         raise sqlite3.OperationalError(
-                            f"database is locked ({format_holder_summary(self.db_path, patience_s)}; "
+                            f"database is locked ({format_holder_summary(self.db_path, patience_s, holders)}; "
                             "the database itself is healthy)"
                         ) from exc
                     if (

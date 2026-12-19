@@ -216,3 +216,31 @@ def test_format_holder_summary_current_pid_only_no_another_process_assertion(tmp
     # Should show the current pid as holder
     assert f"PID {os.getpid()}" in summary
     assert "current process" in summary
+
+
+def test_write_give_up_scans_holders_once(tmp_path, monkeypatch):
+    """A writer that exhausts its patience runs ONE holder scan, shared by the log line and the
+    error: on macOS each scan is an lsof subprocess that delays the error past the patience, and a
+    deadline-bound caller (the turn lease) budgets for exactly one."""
+    from persistence.sqlite import _holder
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+
+    handle = open_persistence(profile_scope(home=tmp_path))
+    holder = raw_holder(handle)
+    scans = []
+    monkeypatch.setattr(_holder, "state_db_write_lock_holders", lambda path: scans.append(path) or ["PID 1 (x) has state.db open"])
+    monkeypatch.setattr(
+        "persistence.sqlite._state.lockowners.state_db_write_lock_holders",
+        lambda path: pytest.fail("the give-up path scanned holders a second time"),
+    )
+    blocker = sqlite3.connect(tmp_path / "state.db", timeout=0)
+    blocker.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(sqlite3.OperationalError, match=r"holder: PID 1 \(x\) \(open\) state.db"):
+            holder._execute_write(lambda conn: conn.execute("SELECT 1"), patience_s=0.2)
+    finally:
+        blocker.rollback()
+        blocker.close()
+        handle.close()
+    assert len(scans) == 1

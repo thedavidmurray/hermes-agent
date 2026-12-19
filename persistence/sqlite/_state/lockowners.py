@@ -90,7 +90,12 @@ def parse_proc_locks(text: str, inodes: dict[tuple[int, int], str]) -> list[tupl
     return found
 
 
-def _lsof_holders(db_path: Path, timeout: float = 2.0) -> list[tuple[int, str]]:
+# Upper bound on the macOS ``lsof`` scan. A writer that gave up on the lock pays this (once) before its
+# error reaches the caller, so deadline-bound callers (the turn lease) budget for it.
+LSOF_SCAN_TIMEOUT_S = 2.0
+
+
+def _lsof_holders(db_path: Path, timeout: float = LSOF_SCAN_TIMEOUT_S) -> list[tuple[int, str]]:
     """Return PIDs with the DB or its sidecars open via bounded ``lsof -t``.
 
     Returns list of (pid, path) for each open file descriptor on the SQLite family.
@@ -110,6 +115,7 @@ def _lsof_holders(db_path: Path, timeout: float = 2.0) -> list[tuple[int, str]]:
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         if proc.returncode not in (0, 1):  # 1 = no processes found
             logger.debug("lsof scan failed for %s: rc=%d stderr=%s", base, proc.returncode, proc.stderr[:200])
@@ -198,9 +204,13 @@ def state_db_write_lock_holders(db_path) -> list[str]:
     return ["cross-process holder telemetry unavailable on this platform"]
 
 
-def log_write_lock_holders(db_path, patience_s: float) -> None:
-    """One WARNING naming the write-lock holders at the moment a writer gave up waiting."""
-    holders = state_db_write_lock_holders(db_path)
+def log_write_lock_holders(db_path, patience_s: float, holders: Optional[list[str]] = None) -> None:
+    """One WARNING naming the write-lock holders at the moment a writer gave up waiting.
+
+    Pass ``holders`` from one ``state_db_write_lock_holders`` call to share it with
+    ``format_holder_summary``: on macOS each scan is an ``lsof`` subprocess."""
+    if holders is None:
+        holders = state_db_write_lock_holders(db_path)
     if holders:
         detail = " | ".join(holders)
     else:
@@ -211,12 +221,13 @@ def log_write_lock_holders(db_path, patience_s: float) -> None:
     )
 
 
-def format_holder_summary(db_path, patience_s: float) -> str:
+def format_holder_summary(db_path, patience_s: float, holders: Optional[list[str]] = None) -> str:
     """Return a concise holder summary for embedding in error messages.
 
     Format: "holder: <in-process label | other pid | unknown>"
     """
-    holders = state_db_write_lock_holders(db_path)
+    if holders is None:
+        holders = state_db_write_lock_holders(db_path)
     if not holders:
         return f"write lock busy for {patience_s:.0f}s (holder: unknown)"
 

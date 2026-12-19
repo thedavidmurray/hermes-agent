@@ -30,8 +30,14 @@ LEASE_TTL_SECONDS = 300.0
 LEASE_WAIT_SECONDS = 1800.0
 # SessionDB's default write patience: a renewal waits this long for the write lock, never past the authority.
 _REFRESH_WRITE_PATIENCE_S = 20.0
-# Headroom before expiry for one BEGIN IMMEDIATE blocked in the writer's 1s busy handler, plus jitter.
-_REFRESH_EXPIRY_MARGIN_S = 2.0
+# Headroom before expiry for one BEGIN IMMEDIATE blocked in the writer's 1s busy handler, the
+# write-lock holder scan the store runs before it raises (bounded by the lsof timeout on macOS), plus
+# jitter. Without the scan term a renewal that gave up near expiry interrupted the turn after the row
+# was already reclaimable.
+# Mirrors persistence.sqlite._state.lockowners.LSOF_SCAN_TIMEOUT_S (agent/ does not import the sqlite
+# backend; a test pins the two together).
+_STORE_LOCK_HOLDER_SCAN_S = 2.0
+_REFRESH_EXPIRY_MARGIN_S = 1.0 + _STORE_LOCK_HOLDER_SCAN_S + 1.0
 # The pace of a release the store refused (a full disk, a held writer): until it lands, the next turn
 # on this session waits on a lease no turn holds.
 _RELEASE_RETRY_S = 1.0

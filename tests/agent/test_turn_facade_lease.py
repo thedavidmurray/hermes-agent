@@ -302,7 +302,8 @@ def test_lock_tolerance_never_outlives_the_committed_row_expiry(tmp_path, monkey
 
     # Near expiry with the lock held throughout: the renewal must give up and interrupt while the
     # row is still unexpired, so no successor can reclaim it under a running turn.
-    clock.set(lease._authority_deadline - 3.0)
+    # One second of patience past the margin, so the locked write (and its holder scan) really runs.
+    clock.set(lease._authority_deadline - turn_facade_lease._REFRESH_EXPIRY_MARGIN_S - 1.0)
     blocker = write_lock()
     try:
         assert lease.refresh_tick() is False
@@ -328,3 +329,12 @@ def test_interrupt_turn_only_while_active():
     assert calls == ["lost"] and lease.interrupt_message == "lost"
     lease.deactivate_after_liveness_abort()
     assert lease.stop.is_set() and lease.is_turn_active() is False
+
+
+def test_refresh_margin_covers_the_store_lock_holder_scan():
+    """The lease's expiry margin budgets the holder scan the store runs before raising a lock error."""
+    from agent import turn_facade_lease
+    from persistence.sqlite._state import lockowners
+
+    assert turn_facade_lease._STORE_LOCK_HOLDER_SCAN_S == lockowners.LSOF_SCAN_TIMEOUT_S
+    assert turn_facade_lease._REFRESH_EXPIRY_MARGIN_S >= 1.0 + lockowners.LSOF_SCAN_TIMEOUT_S
