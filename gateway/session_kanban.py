@@ -120,8 +120,13 @@ async def run_task(connection, params):
         ref = restore_local_session(authority, sid)
     else:
         policy, private = build_kanban_policy(connection, params, _load_gateway_config())
-        ref = create_local_session(authority, connection.actor, {'request_id': request_id},
-                                   trusted_policy=policy, trusted_secrets=private)
+        # Session creation is a synchronous SQLite write chain (stage/commit -> bindings.reserve ->
+        # _execute_write). Inline it on the loop and a contended writer mutex blocks the loop for the
+        # full write patience (up to 20s), which stalls ws response sends (prompt.receipt). Offload it
+        # so the loop keeps dispatching and answering other requests while the write waits.
+        ref = await asyncio.to_thread(create_local_session, authority, connection.actor,
+                                     {'request_id': request_id},
+                                     trusted_policy=policy, trusted_secrets=private)
     from hermes_cli.kanban_db_connect import connect_closing
     from hermes_cli import kanban_db as kb
     import os

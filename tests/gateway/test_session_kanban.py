@@ -1,5 +1,7 @@
 """Task claims, not caller-supplied launch policy, authorize Kanban execution."""
 import json
+import itertools
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,6 +80,100 @@ def test_real_dispatcher_lifecycle(tmp_path, mode):
     assert receipt['admissions'] == 1 and receipt['retry_same_session']
     assert receipt['goal_continuation'] and receipt['stable_prefix']
     print(json.dumps(receipt))
+
+
+def test_run_task_keeps_loop_responsive_during_session_creation(tmp_path, monkeypatch):
+    """A contended session-creation write must not block the gateway event loop.
+
+    `run_task` previously called the synchronous create_local_session inline; a writer-mutex
+    wait (up to the 20s write patience) stalled ws response sends, including prompt.receipt.
+    """
+    import asyncio
+    import threading
+    import time
+    from contextlib import closing
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_connect import connect
+    from gateway.session_contract import SessionActor
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    monkeypatch.setenv('HERMES_KANBAN_HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    monkeypatch.delenv('HERMES_KANBAN_DB', raising=False)
+    monkeypatch.delenv('HERMES_DELEGATED_CHILD', raising=False)
+    monkeypatch.setattr('hermes_cli.profiles.resolve_profile_env', lambda name: str(tmp_path) if name == 'default' else str(tmp_path / name))
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (workspace / 'pyproject.toml').write_text('[project]\nname = "task"\n')
+    kb.create_board('owned')
+    with closing(connect(board='owned')) as conn:
+        task_id = kb.create_task(conn, title='Owned loop', assignee='default',
+            workspace_kind='dir', workspace_path=str(workspace),
+            model_override='loop-model', provider_override='custom')
+        kb.recompute_ready(conn)
+        old = kb.claim_task(conn, task_id)
+
+    config = {'model': {'default': 'loop-model', 'provider': 'custom'}, 'platform_toolsets': {'cli': ['terminal']}}
+    monkeypatch.setattr('gateway.run._load_gateway_config', lambda: config)
+
+    started = threading.Event()
+    finished = threading.Event()
+
+    def blocking_create(authority, actor, params, *, trusted_policy=None, trusted_secrets=None):
+        # Stands in for a write that waits out the 20s writer mutex on the loop.
+        started.set()
+        time.sleep(1.0)
+        finished.set()
+        return SimpleNamespace(session_id='owner-session', profile_id=str(tmp_path))
+    monkeypatch.setattr('gateway.session_local.create_local_session', blocking_create)
+
+    async def resume(ref, params):
+        raise AssertionError('resume should not be reached before the responsiveness window')
+
+    authority = SimpleNamespace(profile_id=str(tmp_path), persistence=storage_handle(tmp_path))
+    actor = SessionActor('owner', str(tmp_path), frozenset({'session:create'}), 'transport')
+    connection = SimpleNamespace(authority=authority, actor=actor, native_owner=True, resume=resume)
+    params = dict(board='owned', task_id=task_id, run_id=old.current_run_id, claim_lock=old.claim_lock)
+
+    from gateway.session_kanban import run_task
+
+    async def main():
+        # A watchdog thread samples loop heartbeats from outside the event loop, so it
+        # records a stall even when the loop itself cannot run the test's own sleeps.
+        loop = asyncio.get_running_loop()
+        heartbeats = []
+        stop = threading.Event()
+
+        def monitor():
+            while not stop.is_set():
+                loop.call_soon_threadsafe(lambda: heartbeats.append(time.monotonic()))
+                time.sleep(0.002)
+
+        monitor_thread = threading.Thread(target=monitor, daemon=True)
+        monitor_thread.start()
+        try:
+            task = asyncio.create_task(run_task(connection, params))
+            assert await asyncio.to_thread(started.wait, 5)
+            # Hold the create in flight while the loop proves it keeps turning. The
+            # watchdog (not this task) detects the pre-fix inline block.
+            await asyncio.sleep(0.6)
+            try:
+                await asyncio.wait_for(task, 10)
+            except AssertionError:
+                pass  # resume sentinel after the create; responsiveness is the assertion
+        finally:
+            stop.set()
+            monitor_thread.join(timeout=2)
+        gaps = [b - a for a, b in itertools.pairwise(heartbeats)]
+        max_gap = max(gaps, default=0.0)
+        assert max_gap < 0.25, (
+            f'event loop stalled {max_gap:.2f}s during session creation; '
+            f'create must run off the loop (asyncio.to_thread)'
+        )
+        assert finished.is_set()
+
+    asyncio.run(main())
 
 
 def test_late_launcher_cannot_stamp_replacement_claim(tmp_path, monkeypatch):
