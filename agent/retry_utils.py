@@ -304,10 +304,44 @@ def reset_envelope(error: Any, body: Any) -> Any:
     return body
 
 
+_RETRY_AT_MS_FLAG_CACHE: Optional[bool] = None
+
+
+def _provider_retry_at_ms_enabled() -> bool:
+    """Whether clients may honour a provider retryAtMs (opt-in, default off)."""
+    global _RETRY_AT_MS_FLAG_CACHE
+    if _RETRY_AT_MS_FLAG_CACHE is None:
+        try:
+            from hermes_cli import config as hermes_config
+            _RETRY_AT_MS_FLAG_CACHE = bool(
+                hermes_config.get("rate_limit", {}).get("use_provider_retry_at_ms", False))
+        except Exception:
+            _RETRY_AT_MS_FLAG_CACHE = False
+    return _RETRY_AT_MS_FLAG_CACHE
+
+
+def _provider_retry_at_ms(error: Any) -> Optional[float]:
+    """Retry-After equivalent from a 429 body's retryAtMs (epoch milliseconds)."""
+    body = reset_envelope(error, getattr(error, "body", None))
+    if not isinstance(body, dict):
+        return None
+    raw = body.get("retryAtMs")
+    if raw is None and isinstance(body.get("error"), dict):
+        raw = body["error"].get("retryAtMs")
+    try:
+        wait_s = (float(raw) - time.time() * 1000.0) / 1000.0
+    except (TypeError, ValueError):
+        return None
+    if wait_s <= 0:
+        return None
+    return min(wait_s, RETRY_AFTER_CAP_S)
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
-    (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
-    cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
+    (top level or nested under ``error``), else a ``retryAtMs`` field when the client has opted in
+    (``rate_limit.use_provider_retry_at_ms``). None when absent, unparseable or zero: a zero or
+    expired cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
     error = retry_error_source(error)
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
     if not value:
@@ -318,4 +352,6 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
             if not value and isinstance(nested, dict):
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
+    if not value and _provider_retry_at_ms_enabled():
+        value = _provider_retry_at_ms(error)
     return value if value is not None and value > 0 else None
