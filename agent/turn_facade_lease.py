@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 from agent.agent_init_session import agent_interface
 from persistence.core.errors import STORE_FAILURES
 from process_identity import holder_namespace_token
+from storage_errors import is_disk_full_error, is_lock_contention, is_receipt_timeout
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -35,6 +36,26 @@ _REFRESH_EXPIRY_MARGIN_S = 2.0
 # The pace of a release the store refused (a full disk, a held writer): until it lands, the next turn
 # on this session waits on a lease no turn holds.
 _RELEASE_RETRY_S = 1.0
+# A receipt timeout means "the renewal did not land", not "the row is gone". The lease TTL is 300 s
+# while a single RPC can time out in 20 s, so one busy owner must not interrupt a live turn. After
+# N such misses the refresher re-reads the committed row before it may treat the lease as lost; only
+# a row that no longer names this holder (or committed past its expiry) is a loss.
+_REFRESH_TRANSIENT_MISSES_BEFORE_RECONFIRM = 3
+
+
+def _refresh_failure_class(exc: BaseException) -> str:
+    """Bucket a failed lease refresh for logs/telemetry.
+
+    ``receipt_timeout_rpc`` and ``disk_full`` are missed renewals, not lease losses; the loss
+    reason is only decided by re-reading the committed row, never from the exception text.
+    """
+    if is_lock_contention(exc):
+        return "lock_contention"
+    if is_receipt_timeout(exc):
+        return "receipt_timeout_rpc"
+    if is_disk_full_error(exc):
+        return "disk_full"
+    return "other"
 
 
 class DurableTurnLease:
@@ -63,6 +84,9 @@ class DurableTurnLease:
         self.interrupt_message: Optional[str] = None
         self.watchdog = None  # TurnLivenessWatchdog when configured
         self.timer_handles: list = []  # periodic_scheduler handles, cancelled in join_threads
+        # Consecutive non-lock refreshes that did not land. Used only by the no-row-read fallback;
+        # when the row can be re-read, the row itself decides.
+        self._consecutive_transient_refresh_failures = 0
 
     def _current_session_id(self) -> str:
         return getattr(self.agent, "session_id", None) or self.session_id
@@ -228,11 +252,46 @@ class DurableTurnLease:
         self._interrupt_turn("Session turn lease could not be refreshed; stopping to protect the transcript.")
         return False
 
+    def _lease_row_state(self) -> tuple[str, Optional[float]]:
+        """Read the committed lease row for this holder.
+
+        ("held", expires_at) when the row still names this holder and is unexpired, ("lost", None)
+        when it does not name it, and ("unknown", None) when this path has no read verb or the read
+        itself failed -- a failed read must never be reported as a lease loss.
+        """
+        if self.persistence is not None:
+            reader = self.persistence.coordination.turn_lease_expires_at
+        else:
+            reader = getattr(self.db, "session_turn_lease_expires_at", None)
+        if not callable(reader):
+            return "unknown", None
+        try:
+            if self.persistence is not None:
+                committed = reader(session_id=self._current_session_id(), holder=self.holder)
+            else:
+                committed = reader(self._current_session_id(), self.holder)
+        except Exception:
+            logger.debug(
+                "Could not re-read the session turn lease row: %s",
+                self._current_session_id(), exc_info=True,
+            )
+            return "unknown", None
+        if committed is None:
+            # The owner's reader answers None when the row no longer names this holder.
+            return "lost", None
+        try:
+            expires_at = float(committed)
+        except (TypeError, ValueError):
+            return "unknown", None
+        return ("held", expires_at) if expires_at > time.time() else ("lost", None)
+
     def refresh_tick(self):
         """One periodic renewal (every ``refresh_interval`` via the shared scheduler). A real
-        miss (rowcount 0) or a non-lock error interrupts the turn. A SQLite lock is a missed
-        tick only while the next attempt still lands before ``_authority_deadline``. Returning
-        False stops the timer.
+        miss (rowcount 0) or an unclassified error interrupts the turn. A SQLite lock is a missed
+        tick only while the next attempt still lands before ``_authority_deadline``. A receipt
+        timeout or disk full is a missed renewal, not a lost lease: the refresher re-reads the
+        committed row and only interrupts when that row no longer names this holder (or the row
+        cannot be read and the miss budget runs out). Returning False stops the timer.
 
         Acquisition reclaims a row once ``expires_at <= now``, even if the old process is
         alive. Holder-qualified release does not block that path, so a run of lock errors
@@ -264,6 +323,7 @@ class DurableTurnLease:
                 )
             ):
                 self._authority_deadline = started + LEASE_TTL_SECONDS
+                self._consecutive_transient_refresh_failures = 0
                 return None
             if self.stop.is_set():
                 return False
@@ -274,8 +334,6 @@ class DurableTurnLease:
         except Exception as exc:
             if self.stop.is_set():
                 return False
-            from storage_errors import is_lock_contention
-
             if is_lock_contention(exc):
                 # The scheduler will not try again until one interval from now. If that attempt
                 # could not finish before the row expiry, stop before a successor can claim it.
@@ -286,8 +344,60 @@ class DurableTurnLease:
                     self._current_session_id(),
                 )
                 return None
+
+            # A missed renewal is not proof the lease is gone. The 20 s RPC deadline is far below
+            # the 300 s lease TTL, so a busy owner must not interrupt a turn whose row is still
+            # live. Re-read the committed row before any interrupt: only a row that no longer names
+            # this holder (or committed past its expiry) is lease_lost_committed_expiry.
+            state, committed_expiry = self._lease_row_state()
+            if state == "held":
+                if committed_expiry is not None:
+                    # Adopt the row's committed expiry so the local deadline never runs past a row
+                    # this holder still owns, and never past one TTL from now.
+                    self._authority_deadline = min(committed_expiry, time.time() + LEASE_TTL_SECONDS)
+                self._consecutive_transient_refresh_failures = 0
+                logger.warning(
+                    "Session turn lease refresh failed but the lease row still names this holder; "
+                    "will retry (failure=%s, %s): %s",
+                    _refresh_failure_class(exc), self._current_session_id(), exc,
+                )
+                return None
+            if state == "lost":
+                logger.error(
+                    "Lost session turn lease while turn is active (lease_lost_committed_expiry): %s",
+                    self._current_session_id(),
+                )
+                self._interrupt_turn("Session turn lease lost; stopping to protect the transcript.")
+                return False
+
+            # No row read available on this path (the client store has no read verb) or the read
+            # itself failed: fall back to the failure class. Receipt timeouts and disk full are
+            # misses with a consecutive-miss budget; anything else stays a hard stop so a broken
+            # store cannot keep a turn alive blind.
+            if is_receipt_timeout(exc) or is_disk_full_error(exc):
+                self._consecutive_transient_refresh_failures += 1
+                if (self._consecutive_transient_refresh_failures >= _REFRESH_TRANSIENT_MISSES_BEFORE_RECONFIRM
+                        and time.time() + self.refresh_interval + _REFRESH_EXPIRY_MARGIN_S
+                        >= self._authority_deadline):
+                    logger.error(
+                        "Lost session turn lease while turn is active "
+                        "(lease_authority_deadline_exhausted, %d consecutive %s misses): %s",
+                        self._consecutive_transient_refresh_failures,
+                        _refresh_failure_class(exc), self._current_session_id(),
+                    )
+                    self._interrupt_turn(
+                        "Session turn lease could not be refreshed; stopping to protect the transcript."
+                    )
+                    return False
+                logger.warning(
+                    "Session turn lease refresh %s; will retry (%d/%d): %s",
+                    _refresh_failure_class(exc),
+                    self._consecutive_transient_refresh_failures,
+                    _REFRESH_TRANSIENT_MISSES_BEFORE_RECONFIRM, exc,
+                )
+                return None
             logger.warning(
-                "Failed to refresh session turn lease: %s", self._current_session_id(), exc_info=True,
+                "Failed to refresh session turn lease: %s", self._current_session_id(), exc_info=True
             )
             self._interrupt_turn(
                 "Session turn lease could not be refreshed; stopping to protect the transcript."

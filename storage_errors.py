@@ -97,6 +97,22 @@ def is_disk_full_error(exc: BaseException | str | None) -> bool:
     return any(marker in lowered for marker in _DISK_FULL_MARKERS)
 
 
+def is_receipt_timeout(exc: BaseException | str | None) -> bool:
+    """True when a worker receipt wait expired: the outcome is unknown, not a lease loss.
+
+    ``WorkerReceiptTimeout`` (and the plain ``TimeoutError`` behind it) plus the persistence
+    facade's re-raise ``WorkerPersistenceError('worker_receipt_timeout')``. Import-free by design:
+    ``agent.runtime_session_store`` is a bootstrap entry point the agent package must not import,
+    so this keys on the contract it raises instead of the class.
+    """
+    if exc is None:
+        return False
+    if isinstance(exc, TimeoutError):
+        return True
+    text = exc if isinstance(exc, str) else str(exc)
+    return "worker_receipt_timeout" in text.lower()
+
+
 # "Database FILE structurally damaged" substrings. "database disk image is
 # malformed" contains "disk", so this check MUST run before the disk bucket in
 # classify_persistence_error or B-tree corruption reads as "free some disk space".

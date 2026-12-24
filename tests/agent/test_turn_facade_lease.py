@@ -1,4 +1,6 @@
 """Unit tests for agent.turn_facade_lease (admission + lease bracket)."""
+import errno
+import logging
 import sqlite3
 import threading
 import time
@@ -192,11 +194,14 @@ def test_owner_interrupt_before_any_wait_does_not_blame_another_process():
     assert "another Hermes process" in _admit(agent).early_result["final_response"]
 
 
-def _active_lease(db, kind="client"):
+def _active_lease(db, kind="client", handle=None):
     agent = _wired(db, kind)
     calls = []
     agent.interrupt = lambda msg, **kw: calls.append(msg)
-    lease = DurableTurnLease(agent, agent._session_db, "s1", "h", persistence=getattr(agent, "persistence", None))
+    persistence = getattr(agent, "persistence", None)
+    if handle is not None:
+        persistence = handle
+    lease = DurableTurnLease(agent, agent._session_db, "s1", "h", persistence=persistence)
     lease.turn_active = True
     return lease, calls
 
@@ -328,3 +333,186 @@ def test_interrupt_turn_only_while_active():
     assert calls == ["lost"] and lease.interrupt_message == "lost"
     lease.deactivate_after_liveness_abort()
     assert lease.stop.is_set() and lease.is_turn_active() is False
+
+
+class _LeaseFailureDb(_Db):
+    """Client fake: renewal fails N times, then succeeds.
+
+    Deliberately has no ``session_turn_lease_expires_at`` read verb, like the real client store:
+    the refresher must not treat its absence as evidence the lease is gone.
+    """
+
+    def __init__(self, expires_at=None):
+        super().__init__()
+        self.expires_at = expires_at
+        self.failure = None
+        self.refresh_calls = 0
+
+    def fail_with(self, exc, times=1):
+        self.failure = (exc, times)
+
+    def refresh_session_turn_lease(self, session_id, holder, **kwargs):
+        self.refresh_calls += 1
+        if self.failure is not None:
+            exc, times = self.failure
+            if times > 0:
+                self.failure = (exc, times - 1)
+                raise exc
+        return True
+
+
+class _OwnerLeaseDb(_LeaseFailureDb):
+    """Owner fake: same failures, plus the committed-row read the owner path has."""
+
+    def session_turn_lease_expires_at(self, session_id, holder):
+        return self.expires_at
+
+
+class _OwnerLeaseHandle:
+    """The owner's coordination handle over a fake db, with a readable committed row."""
+
+    def __init__(self, db):
+        self.coordination = SimpleNamespace(
+            try_acquire_turn_lease=lambda *, session_id, holder, **kw: db.acquire_session_turn_lease(
+                session_id, holder, **kw
+            ),
+            refresh_turn_lease=lambda *, session_id, holder, **kw: db.refresh_session_turn_lease(
+                session_id, holder, **kw
+            ),
+            release_turn_lease=lambda *, session_id, holder: db.release_session_turn_lease(
+                session_id, holder
+            ),
+            turn_lease_expires_at=lambda *, session_id, holder: db.session_turn_lease_expires_at(
+                session_id, holder
+            ),
+        )
+
+
+class _FixedClock:
+    """Wall clock the test advances by hand (the module under test uses time.time() only)."""
+
+    def __init__(self, at):
+        self._at = at
+        self.monotonic = time.monotonic
+        self.sleep = time.sleep
+
+    def time(self):
+        return self._at
+
+    def advance(self, seconds):
+        self._at += seconds
+
+
+def _refresher(monkeypatch, at=1000.0, db=None, kind="owner", failures=None, times=1000):
+    """A lease at a fixed wall time with a scripted renewal failure."""
+    from agent import turn_facade_lease
+
+    clock = _FixedClock(at)
+    monkeypatch.setattr(turn_facade_lease, "time", clock)
+    if db is None:
+        db = _OwnerLeaseDb(expires_at=10**9) if kind == "owner" else _LeaseFailureDb()
+    handle = _OwnerLeaseHandle(db) if kind == "owner" else None
+    if failures is not None:
+        db.fail_with(failures, times=times)
+    lease, calls = _active_lease(db, kind, handle=handle)
+    return clock, db, lease, calls
+
+
+def test_refresh_tick_single_receipt_timeout_keeps_the_turn(monkeypatch, caplog):
+    """The incident: one 20 s renewal receipt timeout inside a long turn must not interrupt it."""
+    from agent.runtime_session_store import WorkerReceiptTimeout
+
+    _clock, db, lease, calls = _refresher(
+        monkeypatch, kind="client", db=_LeaseFailureDb(),
+        failures=WorkerReceiptTimeout("worker_receipt_timeout"), times=1,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="run_agent"):
+        assert lease.refresh_tick() is None
+    assert calls == [] and lease.interrupt_message is None and not lease.stop.is_set()
+    assert lease._consecutive_transient_refresh_failures == 1
+    assert "receipt_timeout_rpc" in caplog.text
+
+    # The renewal lands on the next tick and the turn carries on.
+    assert lease.refresh_tick() is None
+    assert calls == [] and lease._consecutive_transient_refresh_failures == 0
+    assert db.refresh_calls == 2
+
+
+def test_refresh_tick_receipt_timeouts_keep_the_turn_while_the_row_is_held(monkeypatch):
+    """Owner path: after a long turn and far past a single receipt timeout, a row that still names
+    this holder is not a loss; the deadline adopts the row's expiry instead of running it down."""
+    from agent.runtime_session_store import WorkerReceiptTimeout
+
+    clock, _db, lease, calls = _refresher(
+        monkeypatch, kind="owner",
+        failures=WorkerReceiptTimeout("worker_receipt_timeout"),
+    )
+    clock.advance(250.0)  # 250 s in: past the 20 s receipt timeout and the 200 s reconfirm window,
+    # but still inside the 300 s authority
+
+    for _ in range(3):
+        assert lease.refresh_tick() is None
+
+    assert calls == [] and lease.interrupt_message is None and not lease.stop.is_set()
+    assert lease._consecutive_transient_refresh_failures == 0
+    # The row's committed expiry (10**9) is adopted, so the local deadline never runs past it.
+    assert lease._authority_deadline == min(10**9, clock.time() + LEASE_TTL_SECONDS)
+    assert lease._authority_deadline > clock.time()
+
+
+def test_refresh_tick_interrupts_only_when_the_row_is_gone(monkeypatch):
+    """A row that no longer names this holder is a real loss, even after many missed renewals."""
+    from agent.runtime_session_store import WorkerReceiptTimeout
+
+    clock, db, lease, calls = _refresher(
+        monkeypatch, kind="owner",
+        failures=WorkerReceiptTimeout("worker_receipt_timeout"),
+    )
+    clock.advance(250.0)
+    for _ in range(3):
+        assert lease.refresh_tick() is None
+    assert calls == []
+
+    db.expires_at = None  # a successor took the row; it no longer names this holder
+    assert lease.refresh_tick() is False
+    assert calls == ["Session turn lease lost; stopping to protect the transcript."]
+    assert lease.interrupt_message == "Session turn lease lost; stopping to protect the transcript."
+
+
+def test_refresh_tick_disk_full_is_a_missed_renewal_not_a_lease_loss(monkeypatch, caplog):
+    """The 12-17 recurrence: ENOSPC on the worker outbox must not be read as lease loss."""
+    _clock, _db, lease, calls = _refresher(
+        monkeypatch, kind="owner",
+        failures=OSError(errno.ENOSPC, "No space left on device"),
+    )
+    _clock.advance(250.0)
+
+    with caplog.at_level(logging.WARNING, logger="run_agent"):
+        assert lease.refresh_tick() is None
+    assert calls == [] and lease.interrupt_message is None
+    assert "failure=disk_full" in caplog.text
+    assert lease._consecutive_transient_refresh_failures == 0
+
+
+def test_refresh_tick_client_path_no_row_read_escalates_at_the_authority_deadline(monkeypatch, caplog):
+    """Without a row read, receipt misses escalate only once the local authority has gone (300 s)."""
+    from agent.runtime_session_store import WorkerReceiptTimeout
+
+    clock, _db, lease, calls = _refresher(
+        monkeypatch, kind="client", db=_LeaseFailureDb(),
+        failures=WorkerReceiptTimeout("worker_receipt_timeout"), times=1000,
+    )
+
+    clock.advance(200.0)
+    for _ in range(3):
+        assert lease.refresh_tick() is None
+    assert calls == [] and lease.interrupt_message is None
+    assert lease._consecutive_transient_refresh_failures == 3
+    assert lease._authority_deadline == 1300.0
+
+    clock.advance(90.0)  # 1290, just inside the authority: the next tick escalates
+    with caplog.at_level(logging.ERROR, logger="run_agent"):
+        assert lease.refresh_tick() is False
+    assert calls == ["Session turn lease could not be refreshed; stopping to protect the transcript."]
+    assert "lease_authority_deadline_exhausted" in caplog.text
